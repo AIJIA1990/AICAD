@@ -1,5 +1,11 @@
 # AICAD
 
+> ⚠️ **开发中 / 暂勿使用**
+> 当前版本存在已知问题（会话串回复、代码执行不稳定等），正在修复中。请勿下载 Release DLL 用于实际使用；源码与发布包也将随后更新。
+
+> ⚠️ **Work in Progress / Not Ready for Use**
+> This version has known issues (session reply mix-up, unstable code execution, etc.) and is under active fixing. Please do not use the released DLL in real workflows. Source and releases will be updated.
+
 AICAD — AutoCAD 里的 AI 助手面板 / An AI assistant panel inside AutoCAD.
 
 AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 CAD 内完成对话与绘图/命令辅助。  
