@@ -1,0 +1,32 @@
+# Build outputs
+bin/
+obj/
+build/
+install/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 授权配置与密钥：不得进入公开仓库
+license.json
+license_config.json
+*.lic
+.env
+*.key
+*.pfx
+*.pem
+
+# 密钥生成器、打包工具与归档产物
+*KeyGen*
+*Packager*
+*.zip
+*.7z
+*.exe
+*.dll
