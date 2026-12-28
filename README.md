@@ -9,6 +9,12 @@ AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 
 
 > **安全提示**：本插件会执行模型生成的 CAD/LISP 代码。请先在测试图纸中使用，执行前做好备份，避免在重要图纸上直接运行未经确认的指令。
 
+## 截图 / Screenshots
+
+![AICAD 界面](docs/jiemian.png)
+
+![AICAD 绘图示例](docs/huntu.png)
+
 ## 功能概览
 
 - AutoCAD 内面板交互（`AICAD`）
