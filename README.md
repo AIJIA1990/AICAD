@@ -1,6 +1,6 @@
 # AICAD
 
-AICAD — AutoCAD 里的 AI 助手面板
+AICAD — AutoCAD 里的 AI 助手面板 / An AI assistant panel inside AutoCAD.
 
 AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 CAD 内完成对话与绘图/命令辅助。  
 它提供面板式交互与命令行入口，可连接 OpenCode、LM Studio 或 Ollama（OpenAI 兼容接口），支持 OpenCode 中的部分 free 模型以及本地已部署模型，并可将模型回复中的 `cad` / `lisp` 代码块自动执行到当前图纸。
@@ -59,6 +59,7 @@ AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 
 ```text
 AICAD/
 ├─ README.md
+├─ LICENSE
 ├─ .gitignore
 ├─ AICAD_start.lsp            # 可选启动脚本（需修改 base 路径）
 └─ plugin/
@@ -121,7 +122,7 @@ dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\
 2. 在 CAD 中执行 `AICAD` 打开 AICAD 面板。
 3. 在面板中选择后端/模型。
 4. 在 CAD 命令行按下方格式输入自然语言需求。
-5. 若模型返回 ```cad``` / ```lisp``` 代码块，插件会尝试自动执行。
+5. 若模型返回 `cad` / `lisp` 代码块，插件会尝试自动执行。
 6. 如需关闭面板，执行 `AICADCLOSE`。
 
 ### 命令行对话（CAD 命令行）
@@ -164,17 +165,20 @@ AICAD> : 画一个直径300mm的圆
 ## 常见问题
 
 ### 1. `NETLOAD` 后命令不可用
+
 - 检查是否加载了正确版本的 DLL（AutoCAD 2022–2024 用 net48，AutoCAD 2025–2026 用 net8）。
 - 检查 AutoCAD 是否阻止了 DLL 加载（信任路径/安全提示）。
 
 ### 2. 模型连接失败
+
 - 若使用 OpenCode：确认 OpenCode 已启动并可正常连接。
 - 若使用 LM Studio：确认 Server 已启动（默认 `127.0.0.1:1234`）。
 - 若使用 Ollama：确认服务已启动（默认 `127.0.0.1:11434`）。
 - 确认本地模型已加载/可用。
 
 ### 3. 代码块未执行或执行报错
-- 先让模型输出更明确的 ```cad``` / ```lisp``` 代码块。
+
+- 先让模型输出更明确的 `cad` / `lisp` 代码块。
 - 在空白测试图纸中复现，检查命令参数是否适配当前 AutoCAD 环境。
 
 ## 开发说明
@@ -183,23 +187,23 @@ AICAD> : 画一个直径300mm的圆
 - 修改后建议先在测试图纸验证：面板打开、模型连接、代码块执行、异常提示。
 - 提交前避免提交 `bin/obj/build/install` 等编译产物。
 
-## 许可证（源码）
+## 许可证
 
-本仓库公开的源代码以 **GPL-3.0**（GNU General Public License v3.0）授权发布，完整条款见仓库根目录的 `LICENSE` 文件。
+本仓库公开源码，采用**自定义源码可用许可**（见根目录 `LICENSE`）。
 
-要点：
+- 允许：个人学习、研究、测试与评估；非商业目的的使用与修改；在保留版权与许可证的前提下非商业分发原始副本。
+- 限制：**商业使用须事先获得作者书面授权/许可**（含收费销售、付费服务、SaaS/托管服务、商业项目交付、企业内部生产使用等）；未经授权不得再许可、转售、出租、出借；不得移除版权声明与许可证文本。
+- 商标：本许可证不授予 “AICAD” 名称、标识、徽标的使用权，派生项目须更换名称和标识发布。
 
-- 你可以自由运行、研究、修改和分发本项目的代码；
-- 但分发修改版或基于本代码的衍生作品时，**必须以同样的 GPL-3.0 公开全部源代码**，不得闭源后再发布；
-- 本许可证**不授予**使用 “AICAD” 名称、标识或徽标的权利，派生项目请更换名称发布。
+## 商业授权
 
-## 商业授权（双重许可）
+商业用途（含收费销售、付费服务、商业项目交付、企业生产使用等）必须先获得作者书面授权。
 
-如果你希望在自己的**闭源**产品或商业发行版中集成本项目代码，且不接受 GPL-3.0 的开源义务，请联系作者获取商业授权。GPL-3.0 授权不涵盖该情形。
+- 联系方式：https://github.com/AIJIA1990/AICAD/issues
 
 ## 授权说明
 
-- 本仓库公开源码，默认以 `free` 模式发布（不启用授权限制）；如需商业授权或闭源集成，另行约定。
+- 本仓库公开源码，默认以 `free` 模式发布（不启用授权限制）；如需商业授权，按上方联系方式联系作者。
 - **切勿把真实授权密钥（`Secret`）随插件分发给任何用户。** 本项目当前使用对称签名（HMAC）校验注册码：一旦把密钥写进随产品发布的 `license_config.json`，就等于把“能无限签发注册码的母钥”交到了每位客户手上，等同没有保护。
 - 若将来要做真正的授权保护，应改用**非对称签名**——私钥只由作者本人在本地保存用于签发，仓库与插件中仅内置公钥（公钥只能验签、无法签发），这样即便源码全部公开也无法伪造注册码。
 - 真实的 `license.json` / `license_config.json` 已列入 `.gitignore`，不会进入本仓库。
@@ -208,4 +212,220 @@ AICAD> : 画一个直径300mm的圆
 
 本软件按“现状”提供，不含任何形式的明示或默示担保。本插件会执行由大语言模型生成的 CAD / LISP 代码，可能改动甚至损坏你的图纸文件。请务必先在测试图纸中验证，并自行保留重要图纸的备份。作者不对使用本软件造成的任何数据损失或业务损失承担责任。
 
-Copyright (C) 2026 AIJIA1990
+---
+
+# AICAD (English)
+
+AICAD — an AI assistant panel inside AutoCAD.
+
+AICAD is an AutoCAD in-process AI assistant plugin (DLL) for chat and drawing/command assistance inside CAD.  
+It provides a panel UI and a command-line entry. It can connect to OpenCode, LM Studio, or Ollama (OpenAI-compatible APIs), use available free/local models, and automatically execute `cad` / `lisp` code blocks from model replies in the current drawing.
+
+> **Disclaimer / Scope**: This plugin is currently intended for simple, assistive scenarios only. It is not suitable for complex drafting or complex engineering workflows; those scenarios have not been fully tested. You may try it at your own discretion, but always verify in a test drawing first and evaluate the results and risks yourself.
+
+> **Safety Notice**: This plugin executes CAD/LISP code generated from model output. Use it in test drawings first, keep backups, and do not run unreviewed commands on important drawings.
+
+## Features
+
+- In-AutoCAD panel interaction (`AICAD`)
+- Multiple backend connections:
+  - OpenCode
+  - LM Studio: `http://127.0.0.1:1234` (OpenAI-compatible `/v1/models`, `/v1/chat/completions`)
+  - Ollama: `http://127.0.0.1:11434` (OpenAI-compatible API, fallback)
+- Auto-executes code blocks from model replies:
+  - ```cad```: executes AutoCAD commands line by line
+  - ```lisp```: executes AutoLISP expressions
+- Drawing/document related commands (e.g. `AICADDOCS`)
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `AICAD` | Open the AICAD panel |
+| `AICADCLOSE` | Close the AICAD panel |
+| `AICADDOCS` | Drawing/document related features (implementation-dependent) |
+| `AI` | Command-line transparent entry (type prompt in command line) |
+| `AICADREG` | License/registration dialog (when license checks are enabled) |
+
+## Supported Versions
+
+- Supported: **AutoCAD 2022 – AutoCAD 2026 (early releases)**
+- **AutoCAD 2026 later releases: not tested**
+
+Build targets in this repository:
+
+| AutoCAD Version | Target | Project |
+|---|---|---|
+| AutoCAD 2022 – 2024 | .NET Framework 4.8 (`net48`) | `plugin/AICAD.net48.csproj` |
+| AutoCAD 2025 – 2026 (early releases) | .NET 8 (`net8.0-windows`) | `plugin/AICAD.net8.csproj` |
+
+> Note: The `.csproj` files default `AcadDir` to AutoCAD 2024 / 2026 install paths. For other versions in the same framework family, update `AcadDir` (or pass `-p:AcadDir="..."`) before building.
+
+## Requirements
+
+- Windows
+- Matching AutoCAD version
+- Backend/model service (choose one as needed)
+  - OpenCode
+  - [LM Studio](https://lmstudio.ai/): start local Server (default port `1234`)
+  - [Ollama](https://ollama.com/): local service (default port `11434`)
+
+## Project Structure
+
+```text
+AICAD/
+├─ README.md
+├─ LICENSE
+├─ .gitignore
+├─ AICAD_start.lsp            # optional startup script (edit base path)
+└─ plugin/
+   ├─ AICAD.cs                # main source
+   ├─ AICAD.net48.csproj      # AutoCAD 2022–2024 (net48)
+   └─ AICAD.net8.csproj       # AutoCAD 2025–2026 (net8-windows)
+```
+
+## Build
+
+### Option 1: Visual Studio
+
+1. Open the corresponding `.csproj` in Visual Studio.
+2. Check `AcadDir` (or AutoCAD assembly references) matches your local install path (e.g. `AcCoreMgd` / `AcDbMgd` / `AcMgd`).
+3. Build with `Release` configuration.
+
+### Option 2: dotnet CLI (requires matching SDK/references)
+
+Run in `plugin`:
+
+```bash
+dotnet build AICAD.net48.csproj -c Release
+dotnet build AICAD.net8.csproj -c Release
+```
+
+If AutoCAD is installed elsewhere, pass `AcadDir`:
+
+```bash
+dotnet build AICAD.net48.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\AutoCAD 2024"
+dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\AutoCAD 2026"
+```
+
+Default outputs:
+
+- `build/net48/DaiMaAICAD.dll` (AutoCAD 2022–2024, net48)
+- `build/net8/DaiMaAICAD.dll` (AutoCAD 2025–2026, net8-windows)
+
+> Note: AutoCAD managed assemblies (`AcCoreMgd/AcDbMgd/AcMgd`) come from your local AutoCAD installation and are not included in this repository.
+
+## Install / Load
+
+### Manual
+
+1. Start AutoCAD.
+2. Run `NETLOAD`.
+3. Select the DLL for your AutoCAD version.
+4. Run `AICAD`.
+
+### Startup script (optional)
+
+`AICAD_start.lsp` is included:
+
+1. Open `AICAD_start.lsp` and set `base` to your AICAD project directory (end with `\\`).
+2. `APPLOAD` it in AutoCAD.
+3. Run `AICADUI` (it loads the matching DLL and opens AICAD).
+
+## Usage
+
+1. Start and confirm your backend is available (OpenCode / LM Studio / Ollama).
+2. Run `AICAD` in AutoCAD.
+3. Select backend/model in the panel.
+4. Type natural-language requests in the AutoCAD command line (format below).
+5. If the model returns `cad` / `lisp` code blocks, the plugin will try to execute them.
+6. Run `AICADCLOSE` to close the panel.
+
+### Command-line chat
+
+All commands and natural-language input happen in the AutoCAD command line:
+
+1. Type `ai` + space
+2. When `AICAD> :` appears, type your request
+
+Example:
+
+```text
+Command: ai
+AICAD> : draw a circle with diameter 300mm
+```
+
+### Panel notes
+
+- The panel shows conversation and execution results.
+- You can switch backend/model in the panel.
+- The session dropdown can switch/restore conversations. For long sessions, create a new conversation to avoid context pollution (old/irrelevant/error messages degrading model behavior).
+- Natural-language input is entered in the CAD command line.
+- When executable code blocks are returned, the plugin attempts to execute them and reports results in the command line/panel.
+
+### Quick check
+
+- Open `AICAD` in a blank test drawing first.
+- Try a simple command to confirm backend connection and code-block execution.
+- Only then use it on real drawings.
+
+### Tested example
+
+Only simple drawings have been tested so far (e.g. circles, rectangles/squares).
+
+```text
+Command: ai
+AICAD> : draw a circle with diameter 300mm
+```
+
+## Troubleshooting
+
+### 1. Commands unavailable after `NETLOAD`
+
+- Make sure you loaded the correct DLL (2022–2024: net48, 2025–2026: net8).
+- Check AutoCAD trust path/security prompts.
+
+### 2. Model connection failed
+
+- OpenCode: make sure it is running and reachable.
+- LM Studio: make sure Server is running (default `127.0.0.1:1234`).
+- Ollama: make sure service is running (default `127.0.0.1:11434`).
+- Confirm the local model is loaded.
+
+### 3. Code block not executed / execution error
+
+- Ask the model to output clearer `cad` / `lisp` code blocks.
+- Reproduce in a blank drawing and verify parameters for your AutoCAD environment.
+
+## Development
+
+- Main logic: `plugin/AICAD.cs`.
+- After changes, verify in a test drawing: panel open, model connection, code execution, error handling.
+- Do not commit `bin/obj/build/install` artifacts.
+
+## License
+
+This repository is source-available under a **custom license** (see `LICENSE`).
+
+- Allowed: personal learning, research, testing, and evaluation; non-commercial use and modification; non-commercial redistribution of unmodified copies with copyright and license notices preserved.
+- Restrictions: **Commercial use requires prior written authorization/licensing from the author** (including paid products/services, SaaS/hosting, commercial delivery, internal production use in a business, etc.). No sublicensing/resale/rent/lending without written permission. Do not remove copyright or license notices.
+- Trademark: The "AICAD" name/logo/branding are not licensed. Forks/derivatives must use a different name and branding.
+
+## Commercial Licensing
+
+Commercial use requires prior written authorization from the author.
+
+- Contact: https://github.com/AIJIA1990/AICAD/issues
+
+## Authorization Notice
+
+- This repository is published in `free` mode by default (no license restriction enabled).
+- **Do not distribute a real authorization `Secret` with the plugin.** The current implementation uses symmetric (HMAC) registration-code verification. If you ship the secret in `license_config.json`, anyone can generate valid codes.
+- For real protection, use **asymmetric signing**: keep the private key local for signing only; ship only the public key for verification.
+- Real `license.json` / `license_config.json` are ignored by `.gitignore`.
+
+## Disclaimer
+
+This software is provided "as is", without warranties of any kind. It executes LLM-generated CAD/LISP code and may modify or damage drawings. Test in blank drawings first and keep backups. The author is not liable for data loss or business damage.
+
+Copyright (C) 2026 AIJIA
