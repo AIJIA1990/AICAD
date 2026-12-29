@@ -220,15 +220,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             catch (Exception ex) { Log("DocActivated: " + ex); }
         }
 
-        [CommandMethod("AICADREG")]
-        public static void ShowLicense()
-        {
-            try { LicenseManager.ShowDialog(); }
-            catch (Exception ex)
-            {
-                MessageBox.Show("License dialog error: " + ex.Message, "AICAD");
-            }
-        }
 
 #if DEV
         [CommandMethod("AICADDEV")]
@@ -278,7 +269,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
 #else
                 Guid pid = new Guid("3F1C0B6E-8E2A-4B1E-9F4B-7A6C2D9E5A10");
 #endif
-                Palette = new PaletteSet("AI 助手 · OpenCode", pid);
+                Palette = new PaletteSet("AICAD助手", pid);
                 Palette.Style = PaletteSetStyles.ShowPropertiesMenu
                               | PaletteSetStyles.ShowAutoHideButton
                               | PaletteSetStyles.ShowCloseButton;
@@ -690,7 +681,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _cts = new CancellationTokenSource();
             // build chat history
             List<object> hist = new List<object>();
-            string sys = "你是 AICAD，运行在 AutoCAD 内部的本地 AI 助手。请直接、简短地回答CAD问题。需要执行CAD命令时，请在回复里输出 ```cad\n<命令>\n```（AutoCAD命令行，可多行）；需要执行LISP时输出 ```lisp\n<lisp表达式>\n```。系统会自动执行这些代码块。不要提外部OpenCode。";
+            string sys = "你是 AutoCAD 内的 AI 助手。用户要求画图或执行命令时，再返回可执行的 ```cad``` 或 ```lisp``` 代码块；普通对话正常回复。";
             // rules auto-attach disabled by user request
             // (rules file kept; open/edit manually if needed)
             hist.Add(new Dictionary<string, object> { { "role", "system" }, { "content", sys } });
@@ -739,19 +730,29 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
         private async Task SendPromptOpenCodeAsync(string id, string text)
         {
             // real OpenCode server: POST /api/session/{id}/prompt, then poll /api/session/{id}/message
-            // rules auto-attach disabled by user request
-            string prompt = text + "\n\n(" + "AICAD: " + "\u53ea\u8fd4\u56de\u53ef\u6267\u884c\u7684 ```cad``` \u6216 ```lisp``` \u4ee3\u7801\u5757\u3002\u4e0d\u8981\u624b\u5de5\u6b65\u9aa4\u3002\u547d\u4ee4\u5fc5\u987b\u5b8c\u6574\u53ef\u6267\u884c\uff0c\u4e0d\u8981\u4ea4\u4e92\u5f0f\u505c\u987f\u3002\u9ed8\u8ba40,0\u4e3a\u57fa\u70b9\uff0c\u5355\u4f4dmm\u3002" + ")";
-            // (rules file kept; open/edit manually if needed)
+            // 直接发送用户原文，不附加隐藏包装
+            long baselineTime = 0;
+            string baselineId = "";
+            string baselineText = "";
+            try
+            {
+                string beforeJson = await SendAsync("GET", "/api/session/" + id + "/message", null);
+                object[] beforeArr = _ser.DeserializeObject(beforeJson) as object[];
+                if (beforeArr == null) { Dictionary<string, object> root = _ser.DeserializeObject(beforeJson) as Dictionary<string, object>; beforeArr = AsArr(root != null && root.ContainsKey("data") ? root["data"] : null); }
+                GetLatestAssistantMark(beforeArr, out baselineTime, out baselineId);
+                baselineText = ExtractLastAssistantText(beforeArr) ?? "";
+            }
+            catch { }
+
             Dictionary<string, object> body = new Dictionary<string, object>();
-            body["text"] = prompt;
-            // 模型可选：不同OpenCode版本字段可能不同，先用兼容写法；失败则不带模型重试
+            body["text"] = text;
             bool sent = false;
             if (!string.IsNullOrEmpty(_modelId))
             {
                 try
                 {
                     Dictionary<string, object> body2 = new Dictionary<string, object>();
-                    body2["text"] = prompt;
+                    body2["text"] = text;
                     string provider = "lmstudio";
                     string model = _modelId;
                     int slash = _modelId.IndexOf('/');
@@ -767,9 +768,11 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 await SendAsync("POST", "/api/session/" + id + "/prompt", _ser.Serialize(body));
             }
 
-            // poll for assistant reply
+            // poll for assistant reply (only accept newer than baseline, and wait until text stabilizes)
             string lastText = "";
-            for (int i = 0; i < 60; i++)
+            string stableText = "";
+            int stableCount = 0;
+            for (int i = 0; i < 180; i++)
             {
                 await Task.Delay(1000);
                 try
@@ -777,11 +780,23 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                     string json = await SendAsync("GET", "/api/session/" + id + "/message", null);
                     object[] arr = _ser.DeserializeObject(json) as object[];
                     if (arr == null) { Dictionary<string, object> root = _ser.DeserializeObject(json) as Dictionary<string, object>; arr = AsArr(root != null && root.ContainsKey("data") ? root["data"] : null); }
-                    lastText = ExtractLastAssistantText(arr);
-                    if (!string.IsNullOrEmpty(lastText)) break;
+                    string candidate = ExtractLastAssistantTextAfter(arr, baselineTime, baselineId);
+                    if (!string.IsNullOrEmpty(candidate) && candidate != baselineText)
+                    {
+                        if (candidate == stableText) stableCount++;
+                        else { stableText = candidate; stableCount = 0; }
+                        // 文本连续两次不变再返回，避免抓到流式半截回复
+                        if (stableCount >= 1)
+                        {
+                            lastText = candidate;
+                            break;
+                        }
+                    }
                 }
                 catch { }
             }
+            if (string.IsNullOrEmpty(lastText) && !string.IsNullOrEmpty(stableText) && stableText != baselineText)
+                lastText = stableText;
             if (string.IsNullOrEmpty(lastText)) lastText = "(OpenCode 无回复/超时)";
             string execResult = TryExecuteCadActions(lastText);
             if (!string.IsNullOrEmpty(execResult)) lastText = lastText + "\n\n[CAD执行结果]\n" + execResult;
@@ -794,12 +809,161 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             }
         }
 
+        private static long MsgTime(Dictionary<string, object> m)
+        {
+            if (m == null) return 0;
+            try
+            {
+                object t = null;
+                if (m.ContainsKey("time")) t = m["time"];
+                Dictionary<string, object> info = D(m, "info");
+                if (t == null && info != null && info.ContainsKey("time")) t = info["time"];
+                if (t == null && m.ContainsKey("created")) return ToLongObj(m["created"]);
+
+                Dictionary<string, object> td = t as Dictionary<string, object>;
+                if (td != null)
+                {
+                    if (td.ContainsKey("created")) return ToLongObj(td["created"]);
+                    if (td.ContainsKey("start")) return ToLongObj(td["start"]);
+                    if (td.ContainsKey("end")) return ToLongObj(td["end"]);
+                    if (td.ContainsKey("completed")) return ToLongObj(td["completed"]);
+                }
+                long v = ToLongObj(t);
+                if (v > 0) return v;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static long ToLongObj(object o)
+        {
+            try
+            {
+                if (o == null) return 0;
+                if (o is long) return (long)o;
+                if (o is int) return (int)o;
+                if (o is double) return (long)(double)o;
+                if (o is float) return (long)(float)o;
+                if (o is decimal) return (long)(decimal)o;
+                long r;
+                if (long.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out r)) return r;
+                double d;
+                if (double.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out d)) return (long)d;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static void GetLatestAssistantMark(object[] arr, out long time, out string id)
+        {
+            time = 0; id = "";
+            if (arr == null) return;
+            foreach (object o in arr)
+            {
+                Dictionary<string, object> m = AsDict(o);
+                if (m == null) continue;
+                Dictionary<string, object> info = D(m, "info");
+                string role = S(info, "role"); if (role == "") role = S(m, "role");
+                string mtype = S(m, "type");
+                bool isAssistant = role == "assistant" || mtype == "assistant";
+                if (!isAssistant) continue;
+                long t = MsgTime(m);
+                string mid = S(m, "id"); if (string.IsNullOrEmpty(mid) && info != null) mid = S(info, "id");
+                if (t > 0) { if (t >= time) { time = t; id = mid; } }
+                else if (time <= 0 && !string.IsNullOrEmpty(mid)) { if (string.IsNullOrEmpty(id) || string.CompareOrdinal(mid, id) >= 0) id = mid; }
+            }
+        }
+
+        private static bool IsAfterBaseline(Dictionary<string, object> m, long baselineTime, string baselineId)
+        {
+            long t = MsgTime(m);
+            string id = S(m, "id");
+            Dictionary<string, object> info = D(m, "info");
+            if (string.IsNullOrEmpty(id) && info != null) id = S(info, "id");
+            if (baselineTime > 0 && t > 0) return t > baselineTime;
+            if (!string.IsNullOrEmpty(baselineId) && !string.IsNullOrEmpty(id)) return string.CompareOrdinal(id, baselineId) > 0;
+            if (baselineTime <= 0 && string.IsNullOrEmpty(baselineId)) return true; // 无基线时才允许
+            return false;
+        }
+
+        private static string ExtractLastAssistantTextAfter(object[] arr, long baselineTime, string baselineId)
+        {
+            if (arr == null) return "";
+            string best = "";
+            long bestTime = -1;
+            string bestId = "";
+            foreach (object o in arr)
+            {
+                Dictionary<string, object> m = AsDict(o);
+                if (m == null) continue;
+                Dictionary<string, object> info = D(m, "info");
+                string role = S(info, "role"); if (role == "") role = S(m, "role");
+                string mtype = S(m, "type");
+                bool isAssistant = role == "assistant" || mtype == "assistant";
+                if (!isAssistant) continue;
+                if (!IsAfterBaseline(m, baselineTime, baselineId)) continue;
+
+                object[] parts = AsArr(m.ContainsKey("parts") ? m["parts"] : (info != null && info.ContainsKey("parts") ? info["parts"] : null));
+                StringBuilder sb = new StringBuilder();
+                if (parts != null)
+                {
+                    foreach (object p in parts)
+                    {
+                        Dictionary<string, object> pd = AsDict(p);
+                        if (pd == null) continue;
+                        string typ = S(pd, "type");
+                        if (typ == "text" || typ == "output_text") sb.Append(S(pd, "text"));
+                    }
+                }
+                if (sb.Length == 0)
+                {
+                    object[] content = AsArr(m.ContainsKey("content") ? m["content"] : null);
+                    if (content != null)
+                    {
+                        foreach (object c in content)
+                        {
+                            Dictionary<string, object> cd = AsDict(c);
+                            if (cd != null && (S(cd, "type") == "text" || S(cd, "type") == "output_text")) sb.Append(S(cd, "text"));
+                        }
+                    }
+                }
+                if (sb.Length == 0)
+                {
+                    string topText = S(m, "text");
+                    if (!string.IsNullOrEmpty(topText)) sb.Append(topText);
+                }
+                if (sb.Length > 0)
+                {
+                    string textOut = sb.ToString();
+                    long t = MsgTime(m);
+                    string id = S(m, "id"); if (string.IsNullOrEmpty(id) && info != null) id = S(info, "id");
+                    if (t > 0)
+                    {
+                        if (t >= bestTime) { bestTime = t; bestId = id; best = textOut; }
+                    }
+                    else if (bestTime <= 0)
+                    {
+                        if (!string.IsNullOrEmpty(id))
+                        {
+                            if (string.IsNullOrEmpty(bestId) || string.CompareOrdinal(id, bestId) >= 0) { bestId = id; best = textOut; }
+                        }
+                        else if (string.IsNullOrEmpty(best)) { best = textOut; }
+                    }
+                }
+            }
+            return best;
+        }
+
         private static string ExtractLastAssistantText(object[] arr)
         {
             if (arr == null) return "";
-            string last = "";
+            string best = "";
+            long bestTime = -1;
+            string bestId = "";
+            int idx = -1;
             foreach (object o in arr)
             {
+                idx++;
                 Dictionary<string, object> m = AsDict(o);
                 if (m == null) continue;
                 // OpenCode message shapes vary:
@@ -811,14 +975,8 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 if (role == "") role = S(m, "role");
                 string mtype = S(m, "type");
                 bool isAssistant = role == "assistant" || (role == "" && mtype == "assistant");
-                // some APIs use type=user/assistant at top level
-                if (!isAssistant && role == "" && mtype != "user" && mtype != "")
-                {
-                    // unknown type; skip unless it has assistant-ish text
-                }
                 if (!isAssistant)
                 {
-                    // also accept top-level assistant text when role missing but type==assistant
                     if (!(mtype == "assistant")) continue;
                 }
                 object[] parts = AsArr(m.ContainsKey("parts") ? m["parts"] : (info != null && info.ContainsKey("parts") ? info["parts"] : null));
@@ -835,7 +993,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 }
                 if (sb.Length == 0)
                 {
-                    // fallback content array
                     object[] content = AsArr(m.ContainsKey("content") ? m["content"] : null);
                     if (content != null)
                     {
@@ -848,28 +1005,36 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 }
                 if (sb.Length == 0)
                 {
-                    // fallback top-level text
                     string topText = S(m, "text");
                     if (!string.IsNullOrEmpty(topText)) sb.Append(topText);
                 }
-                if (sb.Length > 0) last = sb.ToString();
-            }
-            // last resort: if nothing marked assistant, take last non-user text-like message
-            if (string.IsNullOrEmpty(last))
-            {
-                foreach (object o in arr)
+                if (sb.Length > 0)
                 {
-                    Dictionary<string, object> m = AsDict(o);
-                    if (m == null) continue;
-                    string role = S(m, "role"); string mtype = S(m, "type");
-                    Dictionary<string, object> info = D(m, "info");
-                    if (role == "") role = S(info, "role");
-                    if (role == "user" || mtype == "user") continue;
-                    string topText = S(m, "text");
-                    if (!string.IsNullOrEmpty(topText) && mtype != "user") last = topText;
+                    string textOut = sb.ToString();
+                    long t = MsgTime(m);
+                    string id = S(m, "id");
+                    if (string.IsNullOrEmpty(id) && info != null) id = S(info, "id");
+
+                    if (t > 0)
+                    {
+                        if (t >= bestTime) { bestTime = t; bestId = id; best = textOut; }
+                    }
+                    else if (bestTime <= 0)
+                    {
+                        // 无时间戳时按消息ID确定性选择（不按遍历顺序猜）
+                        if (!string.IsNullOrEmpty(id))
+                        {
+                            if (string.IsNullOrEmpty(bestId) || string.CompareOrdinal(id, bestId) >= 0)
+                            { bestId = id; best = textOut; }
+                        }
+                        else if (string.IsNullOrEmpty(best))
+                        {
+                            best = textOut; // 仅在完全无ID无时间时保留首个
+                        }
+                    }
                 }
             }
-            return last;
+            return best;
         }
 
         public async Task InterruptAsync(string id)
@@ -1337,16 +1502,14 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
         private JavaScriptSerializer _ser;
 
         private Label _status;
+        private Label _portLabel;
         private Button _reconnect;
         private ComboBox _backend;
         private ComboBox _sessions;
         private Button _newSession;
-        private ComboBox _models;
-        private CheckBox _showReasoning;
         private RichTextBox _chat;
         private TextBox _input;
         private Button _send;
-        private Button _stop;
         private System.Windows.Forms.Timer _pollTimer;
         private ToolTip _tip;
 
@@ -1354,7 +1517,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
         private bool _busy;
         private bool _polling;
         private bool _suppressSessions;
-        private bool _suppressModels;
         private int _pollErrors;
         private long _promptAt;
         private string _sessionId;
@@ -1413,17 +1575,15 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             TableLayoutPanel layout = new TableLayoutPanel();
             layout.Dock = DockStyle.Fill;
             layout.ColumnCount = 1;
-            layout.RowCount = 8;
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 88F));
+            layout.RowCount = 6;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 130F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 4F));
             _infoOpen = true;
             _infoRow = new RowStyle(SizeType.Absolute, 110F);
             layout.RowStyles.Add(_infoRow);
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55F));   // chat
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));  // chat actions
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 56F));  // topic
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45F));   // code check
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));  // code actions
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 62F));   // 对话框：聊天记录
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 110F));  // 发送框：我的问题
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 38F));   // 命令框：代码回复
             Controls.Add(layout);
 
             // ---- top
@@ -1441,72 +1601,49 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _status.Text = "● 未连接";
             top.Controls.Add(_status);
 
-            _reconnect = new Button();
-            _reconnect.Text = "重连";
-            _reconnect.Size = new Size(64, 23);
-            _reconnect.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _reconnect.Location = new Point(top.Width - 72, 2);
-            _reconnect.Click += Reconnect_Click;
-            top.Controls.Add(_reconnect);
-
-            Button _licenseBtn = new Button();
-            _licenseBtn.Text = "授权";
-            _licenseBtn.Size = new Size(48, 23);
-            _licenseBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _licenseBtn.Location = new Point(top.Width - 126, 2);
-            _licenseBtn.Click += (s2, e2) => { try { LicenseManager.ShowDialog(); } catch (Exception ex) { MessageBox.Show(ex.Message, "AICADREG"); } };
-            top.Controls.Add(_licenseBtn);
-
             _backend = new ComboBox();
             _backend.DropDownStyle = ComboBoxStyle.DropDownList;
             _backend.Location = new Point(8, 27);
-            _backend.Size = new Size(150, 24);
+            _backend.Size = new Size(120, 24);
             _backend.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            _backend.Items.AddRange(new object[] { "OpenCode", "LM Studio" });
+            _backend.Items.AddRange(new object[] { "OpenCode" });
             _backend.SelectedIndex = 0;
             _backend.SelectedIndexChanged += Backend_Changed;
             top.Controls.Add(_backend);
 
             _sessions = new ComboBox();
             _sessions.DropDownStyle = ComboBoxStyle.DropDownList;
-            _sessions.Location = new Point(162, 27);
-            _sessions.Size = new Size(top.Width - 250, 24);
+            _sessions.Location = new Point(132, 27);
+            _sessions.Size = new Size(top.Width - 220, 24);
             _sessions.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _sessions.SelectedIndexChanged += Sessions_Changed;
             top.Controls.Add(_sessions);
 
+            _portLabel = new Label();
+            _portLabel.AutoSize = false;
+            _portLabel.Location = new Point(8, 56);
+            _portLabel.Size = new Size(320, 20);
+            _portLabel.Font = new Font("Microsoft YaHei UI", 8.5F);
+            _portLabel.ForeColor = Color.FromArgb(60, 60, 60);
+            _portLabel.Text = "端口: 未连接";
+            top.Controls.Add(_portLabel);
+
+            _reconnect = new Button();
+            _reconnect.Text = "重连";
+            _reconnect.Size = new Size(64, 26);
+            _reconnect.Location = new Point(8, 82);
+            _reconnect.Click += Reconnect_Click;
+            top.Controls.Add(_reconnect);
+
             _newSession = new Button();
             _newSession.Text = "新会话";
-            _newSession.Size = new Size(72, 24);
-            _newSession.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _newSession.Location = new Point(top.Width - 80, 26);
+            _newSession.Size = new Size(72, 26);
+            _newSession.Location = new Point(78, 82);
             _newSession.Click += NewSession_Click;
             top.Controls.Add(_newSession);
 
-            _models = new ComboBox();
-            _models.DropDownStyle = ComboBoxStyle.DropDown; // 可选也可手输（兼容OpenCode/LM）
-            _models.Location = new Point(8, 55);
-            _models.Size = new Size(top.Width - 108, 24);
-            _models.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _models.SelectedIndexChanged += Models_Changed;
-            top.Controls.Add(_models);
 
-            _showReasoning = new CheckBox();
-            _showReasoning.Text = "\u601d\u8003";
-            _showReasoning.AutoSize = true;
-            _showReasoning.Location = new Point(top.Width - 152, 57);
-            _showReasoning.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _showReasoning.Font = new Font("Microsoft YaHei UI", 8F);
-            top.Controls.Add(_showReasoning);
 
-            Button rulesBtn = new Button();
-            rulesBtn.Text = "\u89c4\u5219";
-            rulesBtn.Size = new Size(52, 24);
-            rulesBtn.Location = new Point(top.Width - 60, 54);
-            rulesBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            rulesBtn.Font = new Font("Microsoft YaHei UI", 8F);
-            rulesBtn.Click += (s2, e2) => { try { System.Diagnostics.Process.Start("notepad.exe", OpenCodeClient.EnsureRulesFile()); } catch (Exception ex) { AddNote("\u6253\u5f00\u89c4\u5219\u5931\u8d25: " + ex.Message); } };
-            top.Controls.Add(rulesBtn);
 
             // ---- quick buttons (reserved)
             FlowLayoutPanel quick = new FlowLayoutPanel();
@@ -1578,11 +1715,47 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _infoTimer.Tick += InfoTimer_Tick;
             _infoTimer.Start();
 
-            // ---- chat (reply)
-            Panel center = new Panel();
-            center.Dock = DockStyle.Fill;
-            center.Padding = new Padding(8, 2, 8, 2);
-            layout.Controls.Add(center, 0, 3);
+            // ---- 对话框（聊天记录，只显示）
+            // ---- ???? ----
+            Panel chatPanel = new Panel();
+            chatPanel.Dock = DockStyle.Fill;
+            chatPanel.Padding = new Padding(8, 2, 8, 2);
+            layout.Controls.Add(chatPanel, 0, 3);
+
+            Button hintToggle = new Button();
+            hintToggle.Text = "提示 ▲（点击折叠）";
+            hintToggle.Dock = DockStyle.Top;
+            hintToggle.Height = 24;
+            hintToggle.FlatStyle = FlatStyle.Flat;
+            hintToggle.FlatAppearance.BorderSize = 0;
+            hintToggle.TextAlign = ContentAlignment.MiddleLeft;
+            hintToggle.BackColor = Color.FromArgb(232, 236, 241);
+            hintToggle.Font = new Font("Microsoft YaHei UI", 8F);
+
+            TextBox chatHint = new TextBox();
+            chatHint.Multiline = true;
+            chatHint.ReadOnly = true;
+            chatHint.ScrollBars = ScrollBars.Vertical;
+            chatHint.BorderStyle = BorderStyle.FixedSingle;
+            chatHint.WordWrap = true;
+            chatHint.Text = "注意：本插件现将所有后端改为opencode，之前设计的Lm studio，ollama端口不再单独展示，所有本地模型以及云端模型可在opencode里面自行加载，运行本插件时请保持 OpenCode正常运行，可在opencode放大镜里找到本次cad对话，也可在本插件对话框选项（opencode右边）选择opencode已有对话，请在相应对话里面选择合适模型。";
+            chatHint.Dock = DockStyle.Top;
+            chatHint.Height = 72;
+            chatHint.ForeColor = Color.DimGray;
+            chatHint.Font = new Font("Microsoft YaHei UI", 8F);
+            chatHint.BackColor = Color.FromArgb(245, 247, 250);
+
+            hintToggle.Click += (s2, e2) => {
+                chatHint.Visible = !chatHint.Visible;
+                hintToggle.Text = chatHint.Visible ? "提示 ▲（点击折叠）" : "提示 ▼（点击展开）";
+            };
+
+            Label chatLabel = new Label();
+            chatLabel.Text = "聊天记录";
+            chatLabel.Dock = DockStyle.Top;
+            chatLabel.Height = 20;
+            chatLabel.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
+            chatLabel.ForeColor = Color.FromArgb(60, 60, 60);
 
             _chat = new RichTextBox();
             _chat.Dock = DockStyle.Fill;
@@ -1595,41 +1768,24 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _chat.DetectUrls = false;
             _chat.WordWrap = true;
             _chat.ScrollBars = RichTextBoxScrollBars.Vertical;
-            center.Controls.Add(_chat);
 
-            // ---- chat actions
-            Panel chatActionsPanel = new Panel();
-            chatActionsPanel.Dock = DockStyle.Fill;
-            chatActionsPanel.Padding = new Padding(8, 0, 8, 0);
-            layout.Controls.Add(chatActionsPanel, 0, 4);
-            FlowLayoutPanel chatActions = new FlowLayoutPanel();
-            chatActions.Dock = DockStyle.Fill;
-            chatActions.FlowDirection = FlowDirection.LeftToRight;
-            chatActions.WrapContents = false;
-            chatActionsPanel.Controls.Add(chatActions);
+            chatPanel.Controls.Add(_chat);
+            chatPanel.Controls.Add(chatLabel);
+            chatPanel.Controls.Add(chatHint);
+            chatPanel.Controls.Add(hintToggle);
+            // Dock.Top: z-order 越靠后越先 dock（越靠上）
+            chatPanel.Controls.SetChildIndex(_chat, 0);      // Fill
+            chatPanel.Controls.SetChildIndex(chatLabel, 1);  // Top (below hint)
+            chatPanel.Controls.SetChildIndex(chatHint, 2);   // Top
+            chatPanel.Controls.SetChildIndex(hintToggle, 3); // Top (topmost)
 
-            _stop = new Button();
-            _stop.Text = "\u505c\u6b62";
-            _stop.Size = new Size(88, 28);
-            _stop.Margin = new Padding(0, 2, 8, 0);
-            _stop.Click += Stop_Click;
-            chatActions.Controls.Add(_stop);
-
-            Button clearChatBtn = new Button();
-            clearChatBtn.Text = "\u6e05\u7a7a";
-            clearChatBtn.Size = new Size(88, 28);
-            clearChatBtn.Margin = new Padding(0, 2, 8, 0);
-            clearChatBtn.Click += (s2, e2) => { try { _chat.Clear(); _notes.Clear(); _lastMessages.Clear(); _lastSig = null; _lastEcho = null; } catch { } };
-            chatActions.Controls.Add(clearChatBtn);
-
-            // ---- topic box
             Panel topicPanel = new Panel();
             topicPanel.Dock = DockStyle.Fill;
             topicPanel.Padding = new Padding(8, 2, 8, 2);
-            layout.Controls.Add(topicPanel, 0, 5);
+            layout.Controls.Add(topicPanel, 0, 4);
 
             Label topicLabel = new Label();
-            topicLabel.Text = "题目";
+            topicLabel.Text = "我的提问";
             topicLabel.Dock = DockStyle.Top;
             topicLabel.Height = 18;
             topicLabel.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
@@ -1641,19 +1797,20 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _topicBox.Multiline = true;
             _topicBox.ReadOnly = true;
             _topicBox.ScrollBars = ScrollBars.Vertical;
+            _topicBox.WordWrap = true;
             _topicBox.Font = new Font("Microsoft YaHei UI", 9F);
             _topicBox.BackColor = Color.FromArgb(250, 250, 245);
             topicPanel.Controls.Add(_topicBox);
             _topicBox.BringToFront();
 
-            // ---- code self-check box
+            // ---- 命令框（代码回复，只显示）
             Panel codePanel = new Panel();
             codePanel.Dock = DockStyle.Fill;
             codePanel.Padding = new Padding(8, 2, 8, 2);
-            layout.Controls.Add(codePanel, 0, 6);
+            layout.Controls.Add(codePanel, 0, 5);
 
             Label codeLabel = new Label();
-            codeLabel.Text = "\u4ee3\u7801\u81ea\u68c0\u6846";
+            codeLabel.Text = "回复代码";
             codeLabel.Dock = DockStyle.Top;
             codeLabel.Height = 18;
             codeLabel.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
@@ -1663,6 +1820,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             _codeBox = new TextBox();
             _codeBox.Dock = DockStyle.Fill;
             _codeBox.Multiline = true;
+            _codeBox.ReadOnly = true;
             _codeBox.ScrollBars = ScrollBars.Both;
             _codeBox.WordWrap = false;
             _codeBox.Font = new Font("Consolas", 9F);
@@ -1670,105 +1828,17 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             codePanel.Controls.Add(_codeBox);
             _codeBox.BringToFront();
 
-            // ---- code actions
-            Panel codeActionsPanel = new Panel();
-            codeActionsPanel.Dock = DockStyle.Fill;
-            codeActionsPanel.Padding = new Padding(8, 0, 8, 0);
-            layout.Controls.Add(codeActionsPanel, 0, 7);
-            FlowLayoutPanel codeActions = new FlowLayoutPanel();
-            codeActions.Dock = DockStyle.Fill;
-            codeActions.FlowDirection = FlowDirection.LeftToRight;
-            codeActions.WrapContents = false;
-            codeActionsPanel.Controls.Add(codeActions);
-
-            Button saveCodeBtn = new Button();
-            saveCodeBtn.Text = "\u4fdd\u5b58";
-            saveCodeBtn.Size = new Size(88, 28);
-            saveCodeBtn.Margin = new Padding(0, 2, 8, 0);
-            saveCodeBtn.Click += SaveCode_Click;
-            codeActions.Controls.Add(saveCodeBtn);
-
-            Button rejectCodeBtn = new Button();
-            rejectCodeBtn.Text = "\u6e05\u9664";
-            rejectCodeBtn.Size = new Size(88, 28);
-            rejectCodeBtn.Margin = new Padding(0, 2, 8, 0);
-            rejectCodeBtn.Click += RejectCode_Click;
-            codeActions.Controls.Add(rejectCodeBtn);
-
-            // hidden input/send kept for compatibility
+            // 保留隐藏输入控件（兼容内部逻辑，不显示）
             _input = new TextBox(); _input.Visible = false;
-            codeActionsPanel.Controls.Add(_input);
             _send = new Button(); _send.Visible = false; _send.Click += Send_Click;
-            codeActionsPanel.Controls.Add(_send);
+            Controls.Add(_input);
+            Controls.Add(_send);
 
             _tip = new ToolTip();
-            _tip.SetToolTip(_models, "新建会话时使用的模型；切换已有会话会立即切换模型");
             _tip.SetToolTip(_sessions, "选择要接续的 OpenCode 会话");
         }
 
-        private void SaveCode_Click(object sender, EventArgs e)
-        {
-            try
-            {
-                string code = (_codeBox == null ? "" : _codeBox.Text ?? "").Trim();
-                if (string.IsNullOrEmpty(code)) { AddNote("\u6ca1\u6709\u53ef\u4fdd\u5b58\u7684\u4ee3\u7801\u3002"); return; }
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DaiMaAICAD");
-                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-                string path = System.IO.Path.Combine(dir, "saved_code_train.jsonl");
-                var obj = new System.Collections.Generic.Dictionary<string, object>();
-                obj["time"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                obj["status"] = "correct";
-                obj["prompt"] = OpenCodeClient.LastUserPrompt ?? "";
-                obj["code"] = code;
-                obj["doc"] = GetDocPath();
-                obj["retry_count"] = _retryCount;
-                var ser = new JavaScriptSerializer();
-                string line = ser.Serialize(obj);
-                System.IO.File.AppendAllText(path, line + Environment.NewLine, Encoding.UTF8);
-                _retryCount = 0;
-                AddNote("\u4ee3\u7801\u5df2\u4fdd\u5b58(\u6b63\u786e\u6837\u672c): " + path);
-            }
-            catch (Exception ex) { AddNote("\u4fdd\u5b58\u5931\u8d25: " + ex.Message); }
-        }
 
-        private async void RejectCode_Click(object sender, EventArgs e)
-        {
-            try
-            {
-                string code = (_codeBox == null ? "" : _codeBox.Text ?? "").Trim();
-                if (string.IsNullOrEmpty(code)) { AddNote("\u6ca1\u6709\u53ef\u6e05\u9664/\u53cd\u9988\u7684\u4ee3\u7801\u3002"); return; }
-
-                // save wrong sample
-                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DaiMaAICAD");
-                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.CreateDirectory(dir);
-                string path = System.IO.Path.Combine(dir, "saved_code_train.jsonl");
-                var obj = new System.Collections.Generic.Dictionary<string, object>();
-                obj["time"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                obj["status"] = "wrong";
-                obj["prompt"] = OpenCodeClient.LastUserPrompt ?? "";
-                obj["code"] = code;
-                obj["doc"] = GetDocPath();
-                obj["retry_count"] = _retryCount;
-                var ser = new JavaScriptSerializer();
-                string line = ser.Serialize(obj);
-                System.IO.File.AppendAllText(path, line + Environment.NewLine, Encoding.UTF8);
-
-                if (_codeBox != null) _codeBox.Clear();
-                OpenCodeClient.LastExecutedCode = "";
-                _lastExecCode = "";
-
-                _retryCount++;
-                if (_retryCount >= MaxRetryCount)
-                {
-                    AddNote("\u5df2\u8bb0\u5f55\u9519\u8bef\u6837\u672c\u3002\u5df2\u8fbe\u5230 2 \u6b21\u8bd5\u9519\u4e0a\u9650\uff0c\u505c\u6b62\u81ea\u52a8\u91cd\u8bd5\u3002");
-                    return;
-                }
-
-                string feedback = "\u4e0a\u4e00\u6b21\u4f60\u8fd4\u56de\u7684\u4ee3\u7801\u6ca1\u6709\u751f\u6210\u6b63\u786e\u7ed3\u679c\uff0c\u8bf7\u81ea\u68c0\u5e76\u4fee\u6b63\u3002\u53ea\u8fd4\u56de\u53ef\u6267\u884c\u7684 cad/lisp \u4ee3\u7801\u5757\u3002\n\n\u539f\u59cb\u9700\u6c42:\n" + (OpenCodeClient.LastUserPrompt ?? "") + "\n\n\u4e0a\u6b21\u9519\u8bef\u4ee3\u7801:\n```cad\n" + code + "\n```";
-                await SubmitPromptAsync(feedback);
-            }
-            catch (Exception ex) { AddNote("\u53cd\u9988\u5931\u8d25: " + ex.Message); }
-        }
 
         private void AddCmdButton(FlowLayoutPanel panel, string text, string cmd)
         {
@@ -1800,17 +1870,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             catch (Exception ex) { AddNote("???????" + ex.Message); }
         }
 
-        private void AddQuick(FlowLayoutPanel panel, string text, string prompt)
-        {
-            Button b = new Button();
-            b.Text = text;
-            b.Size = new Size(76, 26);
-            b.Margin = new Padding(3, 0, 3, 0);
-            b.Font = new Font("Microsoft YaHei UI", 8.5F);
-            b.Tag = prompt;
-            b.Click += Quick_Click;
-            panel.Controls.Add(b);
-        }
 
         // ---------------------------------------------------------- 图纸/图元信息
         private void InfoHeader_Click(object sender, EventArgs e)
@@ -2009,19 +2068,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             await SendCurrentAsync();
         }
 
-        private async void Stop_Click(object sender, EventArgs e)
-        {
-            if (!_connected || string.IsNullOrEmpty(_sessionId)) return;
-            try
-            {
-                await _client.InterruptAsync(_sessionId);
-                StopPolling();
-                _busy = false;
-                _send.Enabled = true;
-                SetStatus("● 已停止", Color.DarkOrange);
-            }
-            catch (Exception ex) { AddNote("停止失败：" + ex.Message); }
-        }
 
         private void Input_KeyDown(object sender, KeyEventArgs e)
         {
@@ -2032,46 +2078,13 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             }
         }
 
-        private void Quick_Click(object sender, EventArgs e)
-        {
-            Button b = sender as Button;
-            if (b == null) return;
-            string kind = Convert.ToString(b.Tag);
-            if (kind == "__DOCS__")
-            {
-                AicadPlugin.ShowDocList();
-                return;
-            }
-            string text = PromptFor(kind);
-            if (string.IsNullOrEmpty(text)) return;
-            _input.Text = text;
-            SendCurrentAsync();
-        }
 
-        private string PromptFor(string kind)
-        {
-            switch (kind)
-            {
-                case "看当前图":
-                    return "用 cad_digest 和 cad_screenshot 看一遍当前图纸，简要说明：这是什么图、有哪些图层和主要对象、文字写了什么、有没有明显问题。";
-                case "解释选中":
-                    return "用 cad_selection 读取当前选择，再用 cad_entity 看每个对象的类型、尺寸、图层和位置，解释它们是做什么的。";
-                case "检查图纸":
-                    return "检查当前图纸的常见问题：空/重复对象、零长度线、未闭合多段线、文字乱码、单位设置（INSUNITS/MEASUREMENT）、图层规范、块参照异常。列出问题和对应句柄，不要直接修改。";
-                case "截图":
-                    return "用 cad_screenshot 截取当前 CAD 窗口，然后用一句话说明你看到的界面和图形。";
-                case "整理图层":
-                    return "用 cad_digest 看图层和对象分布，给出一个图层整理方案（合并/改名/设颜色），先不要执行，等我确认。";
-            }
-            return "";
-        }
 
         // ---------------------------------------------------------- connect
         private async Task ConnectAsync()
         {
             if (_busy) return;
             BackendMode backend = BackendMode.OpenCode;
-            try { if (_backend != null && _backend.SelectedIndex == 1) backend = BackendMode.LmStudio; } catch { backend = BackendMode.OpenCode; }
             SetStatus(backend == BackendMode.OpenCode ? "连接中... (OpenCode)" : "连接中... (LM Studio)", Color.DarkOrange);
             try
             {
@@ -2080,6 +2093,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 _client = new OpenCodeClient();
                 await _client.DiscoverAsync(backend);
                 _connected = true;
+                try { if (_portLabel != null) _portLabel.Text = "端口: " + (_client.Backend == BackendMode.OpenCode ? "http://127.0.0.1:" : "http://127.0.0.1:") + _client.Port.ToString(); } catch { }
                 SetStatus("✓ 已连接 " + _client.Version + "  :" + _client.Port, Color.SeaGreen);
                 await LoadModelsAsync();
                 await LoadSessionsAsync();
@@ -2088,6 +2102,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             catch (Exception ex)
             {
                 _connected = false;
+                try { if (_portLabel != null) _portLabel.Text = "端口: 未连接"; } catch { }
                 SetStatus("✗ 未连接", Color.Firebrick);
                 AddNote("连接失败：" + ex.Message + "\n请先确认所选后端已启动，再点“连接”。");
             }
@@ -2107,25 +2122,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
         // ---------------------------------------------------------- models / sessions
         private async Task LoadModelsAsync()
         {
-            List<ModelItem> models = await _client.ListModelsAsync();
-            _suppressModels = true;
-            try
-            {
-                _models.Items.Clear();
-                foreach (ModelItem m in models) _models.Items.Add(m);
-                ModelItem pick = null;
-                foreach (ModelItem m in models)
-                {
-                    if (m.ProviderID == "opencode" && m.ModelID == "deepseek-v4.1-flash-free") { pick = m; break; }
-                }
-                if (pick == null)
-                {
-                    foreach (ModelItem m in models) { if (m.Vision) { pick = m; break; } }
-                }
-                if (pick == null && models.Count > 0) pick = models[0];
-                if (pick != null) _models.SelectedItem = pick;
-            }
-            finally { _suppressModels = false; }
+            try { await _client.ListModelsAsync(); } catch { }
         }
 
         private async Task LoadSessionsAsync()
@@ -2168,29 +2165,10 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 _sessionId = null;
                 // 切后端时清掉当前文档的会话映射，避免 LM 本地会话ID被带到 OpenCode
                 try { if (!string.IsNullOrEmpty(_docKey) && _sessionMap != null) { _sessionMap.Remove(_docKey); SaveSessionMap(); } } catch { }
-                _models.Items.Clear();
                 _sessions.Items.Clear();
                 await ConnectAsync();
             }
             catch (Exception ex) { AddNote("切换后端失败：" + ex.Message); }
-        }
-
-        private async void Models_Changed(object sender, EventArgs e)
-        {
-            if (_suppressModels || !_connected || string.IsNullOrEmpty(_sessionId)) return;
-            ModelItem m = _models.SelectedItem as ModelItem;
-            if (m == null)
-            {
-                string t = (_models.Text ?? "").Trim();
-                if (string.IsNullOrEmpty(t)) return;
-                m = new ModelItem(); m.ProviderID = "local"; m.ModelID = t; m.Name = t;
-            }
-            try
-            {
-                await _client.SwitchModelAsync(_sessionId, m);
-                AddNote("已切换模型：" + m.Name);
-            }
-            catch (Exception ex) { AddNote("切换模型失败：" + ex.Message); }
         }
 
         private async Task EnsureSessionAsync()
@@ -2248,7 +2226,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             StopPolling();
             string dir = GetWorkDir();
             string title = "CAD · " + GetDocDisplayName();
-            ModelItem m = _models.SelectedItem as ModelItem;
+            ModelItem m = null;
             SessionItem s = await _client.CreateSessionAsync(dir, title, m);
             _suppressSessions = true;
             _sessions.Items.Insert(0, s);
@@ -2287,10 +2265,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             try
             {
                 SessionInfo info = await _client.GetSessionAsync(s.Id);
-                if (!string.IsNullOrEmpty(info.ModelText))
-                {
-                    SelectModelByText(info.ModelText);
-                }
                 List<Dictionary<string, object>> msgs = await _client.ListMessagesAsync(s.Id, 60);
                 _lastMessages = msgs;
                 RenderMessages(msgs, true);
@@ -2304,24 +2278,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 }
             }
             catch (Exception ex) { AddNote("读取会话失败：" + ex.Message); }
-        }
-
-        private void SelectModelByText(string text)
-        {
-            _suppressModels = true;
-            try
-            {
-                foreach (object o in _models.Items)
-                {
-                    ModelItem m = o as ModelItem;
-                    if (m != null && (m.ProviderID + "/" + m.ModelID) == text)
-                    {
-                        _models.SelectedItem = m;
-                        break;
-                    }
-                }
-            }
-            finally { _suppressModels = false; }
         }
 
         // ---------------------------------------------------------- send / poll
@@ -2346,14 +2302,6 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             if (_busy) return;
             string text = _input.Text.Trim();
             if (text.Length == 0) return;
-            LicenseStatus lic = LicenseManager.Check();
-            if (!lic.Allowed)
-            {
-                AddNote(lic.Message);
-                SetStatus("授权到期 / 试用到期", Color.Firebrick);
-                try { LicenseManager.ShowDialog(); } catch { }
-                return;
-            }
             if (!_connected || _client == null)
             {
                 AddNote("未连接 OpenCode。请先打开 OpenCode 桌面端，再点“重连”。");
@@ -2404,20 +2352,38 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
         private string StripPrefix(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
-            if (text.StartsWith("[CAD\u4e0a\u4e0b\u6587]"))
+            string t = text;
+
+            // 去掉历史包装的上下文前缀
+            if (t.StartsWith("[CAD\u4e0a\u4e0b\u6587]") || t.StartsWith("\u3010CAD \u4e0a\u4e0b\u6587\u3011"))
             {
-                int i = text.IndexOf("\u7528\u6237:\n", StringComparison.Ordinal);
-                if (i >= 0) return text.Substring(i + ("\u7528\u6237:\n").Length);
-                i = text.IndexOf("\u7528\u6237:", StringComparison.Ordinal);
-                if (i >= 0) return text.Substring(i + "\u7528\u6237:".Length);
+                int i = t.IndexOf("\u7528\u6237:\n", StringComparison.Ordinal);
+                if (i >= 0) t = t.Substring(i + ("\u7528\u6237:\n").Length);
+                else
+                {
+                    i = t.IndexOf("\u7528\u6237:", StringComparison.Ordinal);
+                    if (i >= 0) t = t.Substring(i + "\u7528\u6237:".Length);
+                }
             }
-            // legacy garbled prefix
-            if (text.StartsWith("\u3010CAD \u4e0a\u4e0b\u6587\u3011"))
+
+            // 去掉旧版自动追加的 AICAD 规则尾巴
+            int rule = t.IndexOf("\n\n(AICAD:", StringComparison.Ordinal);
+            if (rule >= 0) t = t.Substring(0, rule);
+            rule = t.IndexOf("\n\n（AICAD：", StringComparison.Ordinal);
+            if (rule >= 0) t = t.Substring(0, rule);
+
+            // 去掉单独残留的规则行
+            string[] lines = t.Replace("\r", "").Split('\n');
+            List<string> kept = new List<string>();
+            foreach (string line in lines)
             {
-                int i = text.IndexOf("\u7528\u6237:\n", StringComparison.Ordinal);
-                if (i >= 0) return text.Substring(i + 4);
+                string s = (line ?? "").Trim();
+                if (s.StartsWith("(AICAD:", StringComparison.Ordinal) && s.EndsWith(")", StringComparison.Ordinal)) continue;
+                if (s.StartsWith("（AICAD：", StringComparison.Ordinal) && s.EndsWith("）", StringComparison.Ordinal)) continue;
+                kept.Add(line);
             }
-            return text;
+            t = string.Join("\n", kept.ToArray()).Trim();
+            return t;
         }
 
         private async void PollTimer_Tick(object sender, EventArgs e)
@@ -2503,6 +2469,55 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             catch { }
         }
 
+        private static long GetMsgTime(Dictionary<string, object> m)
+        {
+            if (m == null) return 0;
+            try
+            {
+                object t = null;
+                if (m.ContainsKey("time")) t = m["time"];
+                if (t == null && m.ContainsKey("info"))
+                {
+                    Dictionary<string, object> info = m["info"] as Dictionary<string, object>;
+                    if (info != null && info.ContainsKey("time")) t = info["time"];
+                }
+                if (t == null && m.ContainsKey("created")) return ToLong(m["created"]);
+
+                Dictionary<string, object> td = t as Dictionary<string, object>;
+                if (td != null)
+                {
+                    if (td.ContainsKey("created")) return ToLong(td["created"]);
+                    if (td.ContainsKey("start")) return ToLong(td["start"]);
+                    if (td.ContainsKey("end")) return ToLong(td["end"]);
+                    if (td.ContainsKey("completed")) return ToLong(td["completed"]);
+                }
+
+                long v = ToLong(t);
+                if (v > 0) return v;
+            }
+            catch { }
+            return 0;
+        }
+
+        private static long ToLong(object o)
+        {
+            try
+            {
+                if (o == null) return 0;
+                if (o is long) return (long)o;
+                if (o is int) return (int)o;
+                if (o is double) return (long)(double)o;
+                if (o is float) return (long)(float)o;
+                if (o is decimal) return (long)(decimal)o;
+                long r;
+                if (long.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out r)) return r;
+                double d;
+                if (double.TryParse(Convert.ToString(o, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out d)) return (long)d;
+            }
+            catch { }
+            return 0;
+        }
+
         private void RenderMessages(List<Dictionary<string, object>> msgs, bool force)
         {
             try
@@ -2515,8 +2530,18 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                 }
             }
             catch { }
+            List<Dictionary<string, object>> ordered = msgs != null ? new List<Dictionary<string, object>>(msgs) : new List<Dictionary<string, object>>();
+            try
+            {
+                // 稳定排序：按消息时间升序（旧在上、新在下）；时间缺失时保持原始顺序，避免显示倒序
+                ordered = ordered
+                    .Select((m, idx) => new { M = m, Idx = idx, T = GetMsgTime(m) })
+                    .OrderBy(x => x.T).ThenBy(x => x.Idx)
+                    .Select(x => x.M).ToList();
+            }
+            catch { }
             List<ChatItem> items = new List<ChatItem>();
-            foreach (Dictionary<string, object> m in msgs)
+            foreach (Dictionary<string, object> m in ordered)
             {
                 string type = OpenCodeClient.S(m, "type");
                 if (type == "user")
@@ -2547,7 +2572,7 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
                                 items.Add(new ChatItem("工具", name + (status.Length > 0 ? " · " + status : ""),
                                     Color.FromArgb(120, 80, 190), false));
                             }
-                            else if (ct == "reasoning" && _showReasoning.Checked)
+                            else if (false && ct == "reasoning")
                             {
                                 string rt = OpenCodeClient.S(c, "text");
                                 if (rt.Length > 0) items.Add(new ChatItem("思考", rt, Color.Gray, false));
@@ -2896,376 +2921,4 @@ private static void OnIdleShowOnce(object sender, EventArgs e)
             }
         }
     }
-
-    internal class LicenseStatus
-    {
-        public bool Allowed;
-        public string Message;
-        public int TrialDaysLeft;
-        public bool Activated;
-        public string InstallId;
-        public string MachineCode;
-    }
-
-    internal class LicenseConfig
-    {
-        public int TrialDays = 15;
-        public string Secret = "";
-        public string Mode = "free"; // free | trial | permanent | expireDate
-        public string ExpireDate = "";
-        public bool BindMachine = true;
-        public string PayloadTemplate = "{INSTALLID}|{MACHINECODE}";
-        public int CodeLength = 20;
-        public int GroupSize = 5;
-    }
-
-    internal static class LicenseManager
-    {
-        private static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DaiMaAICAD");
-        private static readonly string LicPath = Path.Combine(Dir, "license.json");
-        private static readonly string CfgPath = Path.Combine(Dir, "license_config.json");
-
-        private static string AssemblyDir()
-        {
-            try { return Path.GetDirectoryName(typeof(LicenseManager).Assembly.Location) ?? ""; } catch { return ""; }
-        }
-        private static string DefaultCfgPath()
-        {
-            try { string d = AssemblyDir(); if (!string.IsNullOrEmpty(d)) { string p = Path.Combine(d, "license_config.json"); if (File.Exists(p)) return p; } } catch { }
-            return "";
-        }
-
-        public static LicenseConfig LoadConfig()
-        {
-            try
-            {
-                if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir);
-                string src = CfgPath;
-                if (!File.Exists(src))
-                {
-                    string defPath = DefaultCfgPath();
-                    if (!string.IsNullOrEmpty(defPath)) src = defPath;
-                }
-                if (!File.Exists(src))
-                {
-                    var def = new LicenseConfig();
-                    SaveConfig(def);
-                    return def;
-                }
-                var d = ReadJson(src);
-                var c = new LicenseConfig();
-                if (d.ContainsKey("trialDays")) { int v; if (int.TryParse(d["trialDays"], out v) && v > 0) c.TrialDays = v; }
-                if (d.ContainsKey("secret") && !string.IsNullOrEmpty(d["secret"])) c.Secret = d["secret"];
-                if (d.ContainsKey("mode") && !string.IsNullOrEmpty(d["mode"])) c.Mode = d["mode"].Trim();
-                if (d.ContainsKey("expireDate")) c.ExpireDate = d["expireDate"] ?? "";
-                if (d.ContainsKey("bindMachine")) c.BindMachine = ParseBool(d["bindMachine"], true);
-                if (d.ContainsKey("payloadTemplate") && !string.IsNullOrEmpty(d["payloadTemplate"])) c.PayloadTemplate = d["payloadTemplate"];
-                if (d.ContainsKey("codeLength")) { int v; if (int.TryParse(d["codeLength"], out v) && v >= 8 && v <= 64) c.CodeLength = v; }
-                if (d.ContainsKey("groupSize")) { int v; if (int.TryParse(d["groupSize"], out v) && v >= 0 && v <= 10) c.GroupSize = v; }
-                return c;
-            }
-            catch { return new LicenseConfig(); }
-        }
-
-        public static void SaveConfig(LicenseConfig c)
-        {
-            if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir);
-            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            d["trialDays"] = c.TrialDays.ToString();
-            d["secret"] = c.Secret ?? "";
-            d["mode"] = c.Mode ?? "trial";
-            d["expireDate"] = c.ExpireDate ?? "";
-            d["bindMachine"] = c.BindMachine ? "true" : "false";
-            d["payloadTemplate"] = c.PayloadTemplate ?? "{INSTALLID}|{MACHINECODE}";
-            d["codeLength"] = c.CodeLength.ToString();
-            d["groupSize"] = c.GroupSize.ToString();
-            WriteJson(CfgPath, d);
-        }
-
-        public static LicenseStatus Check()
-        {
-            try
-            {
-                var cfg = LoadConfig();
-                EnsureLicenseFile();
-                var lic = ReadJson(LicPath);
-                string installId = GetString(lic, "installId");
-                string machineCode = GetMachineCode();
-                string activatedCode = GetString(lic, "activatedCode");
-                if (!string.IsNullOrEmpty(activatedCode) && Verify(cfg, installId, machineCode, activatedCode))
-                {
-                    return new LicenseStatus { Allowed = true, Activated = true, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 9999, Message = "License activated." };
-                }
-
-                string mode = (cfg.Mode ?? "free").Trim().ToLowerInvariant();
-                if (mode == "free" || mode == "disabled" || mode == "opensource")
-                {
-                    return new LicenseStatus { Allowed = true, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 9999, Message = "License: free mode." };
-                }
-                if (mode == "permanent")
-                {
-                    return new LicenseStatus { Allowed = false, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 0, Message = BuildBlockedMsg(cfg, installId, machineCode, "需要注册码激活（永久授权模式）。") };
-                }
-                if (mode == "expiredate")
-                {
-                    DateTime exp;
-                    if (DateTime.TryParse(cfg.ExpireDate, out exp))
-                    {
-                        if (DateTime.Now <= exp) return new LicenseStatus { Allowed = true, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = (int)Math.Ceiling((exp - DateTime.Now).TotalDays), Message = "授权有效期至: " + exp.ToString("yyyy-MM-dd") };
-                        return new LicenseStatus { Allowed = false, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 0, Message = BuildBlockedMsg(cfg, installId, machineCode, "授权已到期（到期日 " + exp.ToString("yyyy-MM-dd") + "）。") };
-                    }
-                    return new LicenseStatus { Allowed = false, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 0, Message = BuildBlockedMsg(cfg, installId, machineCode, "授权到期日配置无效。") };
-                }
-
-                // trial
-                DateTime installUtc = GetDate(lic, "installUtc");
-                int daysUsed = (int)Math.Floor((DateTime.UtcNow - installUtc).TotalDays);
-                int left = cfg.TrialDays - daysUsed;
-                if (left < 0) left = 0;
-                if (left > 0)
-                {
-                    return new LicenseStatus { Allowed = true, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = left, Message = "Trial: " + left + " day(s) left." };
-                }
-                return new LicenseStatus { Allowed = false, Activated = false, InstallId = installId, MachineCode = machineCode, TrialDaysLeft = 0, Message = BuildBlockedMsg(cfg, installId, machineCode, "试用已到期（" + cfg.TrialDays + " 天）。") };
-            }
-            catch (Exception ex)
-            {
-                return new LicenseStatus { Allowed = false, Activated = false, Message = "License check error: " + ex.Message + " Run AICADREG." };
-            }
-        }
-
-        private static string BuildBlockedMsg(LicenseConfig cfg, string installId, string machineCode, string reason)
-        {
-            return reason + "\nInstallId: " + installId + "\nMachineCode: " + machineCode + "\n模式: " + cfg.Mode + "  试用天数: " + cfg.TrialDays + "  绑定机器码: " + cfg.BindMachine + "\n运行命令 AICADREG 输入注册码。";
-        }
-
-        public static void ShowDialog()
-        {
-            var cfg = LoadConfig();
-            LicenseStatus st = Check();
-            using (Form f = new Form())
-            {
-                f.Text = "AICADREG 授权/设置"; f.Width = 720; f.Height = 560; f.StartPosition = FormStartPosition.CenterScreen;
-                f.Font = new Font("Microsoft YaHei UI", 9F);
-
-                Label info = new Label(); info.Left = 10; info.Top = 10; info.Width = 680; info.Height = 60;
-                info.Text = "InstallId: " + (st.InstallId ?? "") + "\r\nMachineCode: " + (st.MachineCode ?? "") + "\r\n状态: " + (st.Activated ? "已激活" : (st.TrialDaysLeft > 0 ? "试用剩余 " + st.TrialDaysLeft + " 天" : "已到期/未授权"));
-                f.Controls.Add(info);
-
-                int y = 80;
-                Func<string, Control, Control> row = (label, ctl) => { Label l = new Label(); l.Left=10; l.Top=y+4; l.Width=170; l.Height=20; l.Text=label; f.Controls.Add(l); ctl.Left=190; ctl.Top=y; f.Controls.Add(ctl); y+=34; return ctl; };
-                ComboBox cbDays = (ComboBox)row("试用天数:", new ComboBox{Width=140,DropDownStyle=ComboBoxStyle.DropDownList}); cbDays.Items.AddRange(new object[]{7,15,30,60,90,365});
-                ComboBox cbMode = (ComboBox)row("模式:", new ComboBox{Width=220,DropDownStyle=ComboBoxStyle.DropDownList}); cbMode.Items.AddRange(new object[]{"free","trial","permanent","expireDate"});
-                DateTimePicker dtExp = (DateTimePicker)row("到期日:", new DateTimePicker{Width=220,Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd"});
-                ComboBox cbBind = (ComboBox)row("绑定机器码:", new ComboBox{Width=220,DropDownStyle=ComboBoxStyle.DropDownList}); cbBind.Items.AddRange(new object[]{"是(绑定机器码)","否(不绑定)"});
-                ComboBox cbSecret = (ComboBox)row("Secret密钥:", new ComboBox{Width=420,DropDownStyle=ComboBoxStyle.DropDown});
-                Button btnSecret = new Button{Text="生成随机密钥",Left=620,Top=y-34,Width=80,Height=24}; f.Controls.Add(btnSecret);
-                ComboBox cbTpl = (ComboBox)row("Payload模板:", new ComboBox{Width=480,DropDownStyle=ComboBoxStyle.DropDownList}); cbTpl.Items.AddRange(new object[]{"{INSTALLID}|{MACHINECODE}","{MACHINECODE}|{INSTALLID}","{INSTALLID}","AICAD|{INSTALLID}|{MACHINECODE}"});
-                ComboBox cbLen = (ComboBox)row("注册码长度(HEX):", new ComboBox{Width=140,DropDownStyle=ComboBoxStyle.DropDownList}); cbLen.Items.AddRange(new object[]{16,20,24,32,40});
-                ComboBox cbGrp = (ComboBox)row("分组长度:", new ComboBox{Width=140,DropDownStyle=ComboBoxStyle.DropDownList}); cbGrp.Items.AddRange(new object[]{0,4,5,8});
-                TextBox tbCode = (TextBox)row("输入注册码:", new TextBox{Width=480});
-
-                Action<LicenseConfig> refresh = (c) => {
-                    cbDays.SelectedItem = c.TrialDays; if (!cbDays.Items.Contains(c.TrialDays)) { cbDays.Items.Add(c.TrialDays); cbDays.SelectedItem=c.TrialDays; }
-                    cbMode.SelectedItem = c.Mode; if (cbMode.SelectedIndex < 0) cbMode.SelectedIndex = 0;
-                    DateTime dt; if (DateTime.TryParse(c.ExpireDate, out dt)) dtExp.Value = dt; else dtExp.Value = DateTime.Today.AddDays(30);
-                    cbBind.SelectedIndex = c.BindMachine ? 0 : 1;
-                    cbSecret.Text = c.Secret ?? "";
-                    if (!cbSecret.Items.Contains(c.Secret)) cbSecret.Items.Insert(0, c.Secret ?? "");
-                    cbTpl.SelectedItem = c.PayloadTemplate; if (cbTpl.SelectedIndex < 0) { cbTpl.Items.Add(c.PayloadTemplate ?? ""); cbTpl.SelectedItem=c.PayloadTemplate; }
-                    cbLen.SelectedItem = c.CodeLength; if (!cbLen.Items.Contains(c.CodeLength)) { cbLen.Items.Add(c.CodeLength); cbLen.SelectedItem=c.CodeLength; }
-                    cbGrp.SelectedItem = c.GroupSize; if (!cbGrp.Items.Contains(c.GroupSize)) { cbGrp.Items.Add(c.GroupSize); cbGrp.SelectedItem=c.GroupSize; }
-                };
-                Action<LicenseConfig> applyCfg = (c) => {
-                    int d; if (int.TryParse(cbDays.Text, out d) && d>0) c.TrialDays=d;
-                    c.Mode = (cbMode.Text ?? "trial").Trim();
-                    c.ExpireDate = dtExp.Value.ToString("yyyy-MM-dd");
-                    c.Secret = cbSecret.Text ?? "";
-                    c.BindMachine = cbBind.SelectedIndex == 0;
-                    c.PayloadTemplate = string.IsNullOrWhiteSpace(cbTpl.Text) ? "{INSTALLID}|{MACHINECODE}" : cbTpl.Text.Trim();
-                    int l; if (int.TryParse(cbLen.Text.Trim(), out l) && l>=8 && l<=64) c.CodeLength=l;
-                    int g; if (int.TryParse(cbGrp.Text.Trim(), out g) && g>=0 && g<=10) c.GroupSize=g;
-                    SaveConfig(c);
-                };
-                refresh(cfg);
-
-                Button btnSave = new Button(); btnSave.Text="保存设置"; btnSave.Left=190; btnSave.Top=y+10; btnSave.Width=90;
-                Button btnAct = new Button(); btnAct.Text="激活"; btnAct.Left=290; btnAct.Top=y+10; btnAct.Width=90;
-                Button btnCopy = new Button(); btnCopy.Text="复制ID/机器码"; btnCopy.Left=390; btnCopy.Top=y+10; btnCopy.Width=110;
-                Button btnClose = new Button(); btnClose.Text="关闭"; btnClose.Left=510; btnClose.Top=y+10; btnClose.Width=80;
-                f.Controls.AddRange(new Control[] { btnSave, btnAct, btnCopy, btnClose });
-                f.AcceptButton = btnAct; f.CancelButton = btnClose;
-
-                btnSecret.Click += (s,e)=>{ var b=new byte[16]; using(var rng=RandomNumberGenerator.Create()) rng.GetBytes(b); cbSecret.Text = "AICAD-" + BitConverter.ToString(b).Replace("-","").Substring(0,16); };
-                btnSave.Click += (s,e)=>{ try { applyCfg(cfg); MessageBox.Show("设置已保存到:\n"+CfgPath, "AICADREG"); } catch(Exception ex){ MessageBox.Show(ex.Message, "AICADREG"); } };
-                btnAct.Click += (s,e)=>{
-                    try {
-                        applyCfg(cfg);
-                        string code = NormalizeCode(tbCode.Text);
-                        if (string.IsNullOrEmpty(code)) { MessageBox.Show("请输入注册码。", "AICADREG"); return; }
-                        if (Verify(cfg, st.InstallId ?? "", st.MachineCode ?? "", code))
-                        {
-                            var lic = ReadJson(LicPath);
-                            lic["activatedCode"] = code;
-                            lic["activatedUtc"] = DateTime.UtcNow.ToString("o");
-                            WriteJson(LicPath, lic);
-                            MessageBox.Show("激活成功。", "AICADREG");
-                            f.Close();
-                        }
-                        else { MessageBox.Show("注册码无效。请确认 InstallId/MachineCode/算法设置与生成器一致。", "AICADREG"); }
-                    } catch(Exception ex){ MessageBox.Show(ex.Message, "AICADREG"); }
-                };
-                btnCopy.Click += (s,e)=>{ try { Clipboard.SetText("InstallId=" + (st.InstallId??"") + "\r\nMachineCode=" + (st.MachineCode??"")); MessageBox.Show("已复制。"); } catch(Exception ex){ MessageBox.Show(ex.Message); } };
-                btnClose.Click += (s,e)=>f.Close();
-                f.ShowDialog();
-            }
-        }
-
-        private static void EnsureLicenseFile()
-        {
-            if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir);
-            if (!File.Exists(LicPath))
-            {
-                var lic = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                lic["installId"] = Guid.NewGuid().ToString("N").ToUpperInvariant();
-                lic["installUtc"] = DateTime.UtcNow.ToString("o");
-                lic["machineCode"] = GetMachineCode();
-                WriteJson(LicPath, lic);
-                return;
-            }
-            var existing = ReadJson(LicPath);
-            bool changed = false;
-            if (string.IsNullOrEmpty(GetString(existing, "installId"))) { existing["installId"] = Guid.NewGuid().ToString("N").ToUpperInvariant(); changed = true; }
-            if (string.IsNullOrEmpty(GetString(existing, "installUtc"))) { existing["installUtc"] = DateTime.UtcNow.ToString("o"); changed = true; }
-            string mc = GetMachineCode();
-            if (GetString(existing, "machineCode") != mc) { existing["machineCode"] = mc; changed = true; }
-            if (changed) WriteJson(LicPath, existing);
-        }
-
-        private static Dictionary<string, string> ReadJson(string path)
-        {
-            try
-            {
-                string json = File.ReadAllText(path);
-                var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(json, "\"(?<k>[^\"]+)\"\\s*:\\s*\"(?<v>(?:\\\\.|[^\"])*)\""))
-                    result[m.Groups["k"].Value] = Regex.Unescape(m.Groups["v"].Value);
-                return result;
-            }
-            catch { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
-        }
-        private static void WriteJson(string path, Dictionary<string, string> d)
-        {
-            if (!Directory.Exists(Path.GetDirectoryName(path))) Directory.CreateDirectory(Path.GetDirectoryName(path));
-            var sb = new StringBuilder();
-            sb.AppendLine("{");
-            bool first = true;
-            foreach (var kv in d)
-            {
-                if (!first) sb.AppendLine(",");
-                sb.Append("  \"").Append(Escape(kv.Key)).Append("\": \"").Append(Escape(kv.Value ?? "")).Append("\"");
-                first = false;
-            }
-            sb.AppendLine();
-            sb.Append("}");
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
-        }
-
-        private static string Escape(string s) { return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r","\\r").Replace("\n","\\n"); }
-        private static string GetString(Dictionary<string, string> d, string k) { string v; return d.TryGetValue(k, out v) ? v : ""; }
-        private static bool ParseBool(string s, bool def) { bool v; if (bool.TryParse(s, out v)) return v; if (s=="1") return true; if (s=="0") return false; return def; }
-        private static DateTime GetDate(Dictionary<string, string> d, string k)
-        {
-            string v = GetString(d, k);
-            DateTime dt;
-            if (DateTime.TryParse(v, null, System.Globalization.DateTimeStyles.RoundtripKind, out dt)) return dt.ToUniversalTime();
-            return DateTime.UtcNow;
-        }
-
-        private static string GetMachineCode()
-        {
-            string raw = (Environment.MachineName ?? "") + "|" + (Environment.UserName ?? "") + "|" + GetCpuId();
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
-                return BitConverter.ToString(hash).Replace("-", "").Substring(0, 16).ToUpperInvariant();
-            }
-        }
-
-        private static string GetCpuId()
-        {
-            try
-            {
-                var psi = new ProcessStartInfo("wmic", "cpu get ProcessorId");
-                psi.UseShellExecute = false; psi.RedirectStandardOutput = true; psi.CreateNoWindow = true;
-                using (var p = Process.Start(psi))
-                {
-                    string o = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(2000);
-                    foreach (string line in o.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string t = line.Trim();
-                        if (t.Length > 0 && t.IndexOf("ProcessorId", StringComparison.OrdinalIgnoreCase) < 0) return t;
-                    }
-                }
-            }
-            catch { }
-            return "NOCPU";
-        }
-
-        public static string NormalizeCode(string code)
-        {
-            if (code == null) return "";
-            var chars = code.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray();
-            return new string(chars);
-        }
-
-        private static string BuildPayload(LicenseConfig cfg, string installId, string machineCode)
-        {
-            string id = (installId ?? "").Trim().ToUpperInvariant();
-            string mc = cfg.BindMachine ? (machineCode ?? "").Trim().ToUpperInvariant() : "";
-            string tpl = cfg.PayloadTemplate ?? "{INSTALLID}|{MACHINECODE}";
-            return tpl.Replace("{INSTALLID}", id).Replace("{MACHINECODE}", mc).Replace("{ID}", id).Replace("{MACHINE}", mc);
-        }
-
-        private static string ExpectedCode(LicenseConfig cfg, string installId, string machineCode)
-        {
-            string payload = BuildPayload(cfg, installId, machineCode);
-            using (var h = new HMACSHA256(Encoding.UTF8.GetBytes(cfg.Secret ?? "")))
-            {
-                byte[] hash = h.ComputeHash(Encoding.UTF8.GetBytes(payload));
-                string hex = BitConverter.ToString(hash).Replace("-", "").ToUpperInvariant();
-                int len = Math.Max(8, Math.Min(64, cfg.CodeLength));
-                if (hex.Length < len) len = hex.Length;
-                return hex.Substring(0, len);
-            }
-        }
-
-        public static string FormatCode(LicenseConfig cfg, string raw)
-        {
-            raw = NormalizeCode(raw);
-            int gs = cfg.GroupSize;
-            if (gs <= 0) return raw;
-            var sb = new StringBuilder();
-            for (int i = 0; i < raw.Length; i++)
-            {
-                if (i > 0 && i % gs == 0) sb.Append('-');
-                sb.Append(raw[i]);
-            }
-            return sb.ToString();
-        }
-
-        private static bool Verify(LicenseConfig cfg, string installId, string machineCode, string code)
-        {
-            string expected = NormalizeCode(ExpectedCode(cfg, installId, machineCode));
-            string got = NormalizeCode(code);
-            return expected.Length > 0 && string.Equals(expected, got, StringComparison.OrdinalIgnoreCase);
-        }
-
-        public static string MakeCodeFor(LicenseConfig cfg, string installId, string machineCode)
-        {
-            return FormatCode(cfg, ExpectedCode(cfg, installId, machineCode));
-        }
-    }
-
 }
