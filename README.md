@@ -1,38 +1,57 @@
 # AICAD
 
-> ⚠️ **开发中 / 暂勿使用**
-> 当前版本存在已知问题（会话串回复、代码执行不稳定等），正在修复中。请勿下载 Release DLL 用于实际使用；源码与发布包也将随后更新。
-
-> ⚠️ **Work in Progress / Not Ready for Use**
-> This version has known issues (session reply mix-up, unstable code execution, etc.) and is under active fixing. Please do not use the released DLL in real workflows. Source and releases will be updated.
-
 AICAD — AutoCAD 里的 AI 助手面板 / An AI assistant panel inside AutoCAD.
 
 AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 CAD 内完成对话与绘图/命令辅助。  
-它提供面板式交互与命令行入口，可连接 OpenCode、LM Studio 或 Ollama（OpenAI 兼容接口），支持 OpenCode 中的部分 free 模型以及本地已部署模型，并可将模型回复中的 `cad` / `lisp` 代码块自动执行到当前图纸。
+本整理包：界面/使用流程以 OpenCode 为主（后端下拉仅 OpenCode，提示要求保持 OpenCode 正常运行）。源码中仍有 LM Studio/Ollama 探测/兼容代码痕迹，但本整理包 UI 不再单独展示/选择；模型回复中的 `cad` / `lisp` 代码块可自动执行到当前图纸。
 
 > **免责声明 / 使用范围说明**：本插件目前仅适用于一些简单场景的辅助应用，不适合复杂绘图或复杂工程场景；相关复杂场景尚未实测。你可以自行尝试，但请务必先在测试图纸中验证，并自行评估结果准确性与操作风险。
 
+> **注意**：本插件现将所有后端改为opencode，之前设计的Lm studio，ollama端口不再单独展示，所有本地模型以及云端模型可在opencode里面自行加载，运行本插件时请保持 OpenCode正常运行，可在opencode放大镜里找到本次cad对话，也可在本插件对话框选项（opencode右边）选择opencode已有对话，请在相应对话里面选择合适模型。
+
 > **安全提示**：本插件会执行模型生成的 CAD/LISP 代码。请先在测试图纸中使用，执行前做好备份，避免在重要图纸上直接运行未经确认的指令。
+
+
+## 版本差异说明（原版源码 vs 本版源码）
+
+> 对比基准：原版源码 VS 本版源码
+> - 原版源码：(3271 行)
+> - 本版源码：(2924 行)
+
+### 差异
+
+| 项目 | 原版 | 本版 |
+|---|---|---|
+| 行数/体量 | 3271 行 | 2924 行（更精简） |
+| 命令 | 含 `AICADREG` | 不含 `AICADREG`（命令：`AICADDEV/AICADDEV2/AICADDEV3/AICAD/AICADDEVCLOSE/AICADDEV2CLOSE/AICADDEV3CLOSE/AICADCLOSE/AI/AICADDOCS`） |
+| 授权/注册码 | 有 `LicenseManager` / `LicenseConfig` / `LicenseStatus` / `ShowLicense` / `GetMachineCode` / `SaveCode_Click` / `RejectCode_Click` 等授权链路及 `AICADREG` 入口 | 无相关注册码/机器码/授权字段与逻辑 |
+| 界面/交互 | 有 `Stop_Click`、`Quick_Click`、`Models_Changed`、`BuildPayload`、`BuildBlockedMsg` 等；UI 含授权/停止/保存/清除/代码自检框/我的信息等项 | 无上述方法；UI 为简化版（含端口显示、提示说明、发送记录/我的提问/模型回复等） |
+| 消息处理 | 无 `ExtractLastAssistantTextAfter` / `GetLatestAssistantMark` / `GetMsgTime` / `IsAfterBaseline` / `MsgTime` / `ToLong` / `ToLongObj` | 有上述 7 个方法（用于按时间/标记提取最新助手回复的处理逻辑） |
+| DLL | 见附件 | 见附件 |
+
 
 ## 截图 / Screenshots
 
-![AICAD 界面](docs/jiemian.png)
+![AICAD原版界面](docs/jiemian.png)
+
+![AICAD现版界面](docs/jiemianxz.png)
 
 ![AICAD 绘图示例](docs/huntu.png)
 
+AICAD实测结果
+
+![实测结果1](docs/shicejieguo.png)
+
+![实测结果2](docs/shicejieguo2.png)
+
 ## 功能概览
 
-- AutoCAD 内面板交互（`AICAD`）
-- 支持多种后端连接：
-  - OpenCode
-  - LM Studio：`http://127.0.0.1:1234`（OpenAI 兼容 `/v1/models`、`/v1/chat/completions`）
-  - Ollama：`http://127.0.0.1:11434`（OpenAI 兼容接口，备用）
+- AutoCAD 面板交互（`AICAD`）
+- 后端：界面下拉仅暴露 `OpenCode`（本版源码 `ChatPane` 中后端选项只添加 OpenCode，默认选中）；界面提示“本插件现将所有后端改为opencode，Lm studio，ollama端口不再单独展示”。源码中仍保留 LM Studio/Ollama 本地探测/兼容代码痕迹，但 UI 不提供选择入口。
 - 自动执行模型回复中的代码块：
   - ```cad```：按行执行 AutoCAD 命令
   - ```lisp```：执行 AutoLISP 表达式
-- 提供图纸/文档相关命令（如 `AICADDOCS`）
-
+- 提供图纸/文档管理命令（`AICADDOCS`）
 ## 命令
 
 | 命令 | 说明 |
@@ -41,7 +60,6 @@ AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 
 | `AICADCLOSE` | 关闭 AICAD 面板 |
 | `AICADDOCS` | 图纸/文档相关功能（按插件内实现） |
 | `AI` | 命令行透明模式入口（可在命令行直接输入提示词） |
-| `AICADREG` | 授权/注册相关对话框（如启用授权校验时使用） |
 
 ## 支持版本
 
@@ -61,11 +79,8 @@ AICAD 是一个运行在 AutoCAD 内部的 AI 助手插件（DLL），用于在 
 
 - Windows
 - 对应版本的 AutoCAD
-- 后端/模型服务（按需选择）
-  - OpenCode
-  - [LM Studio](https://lmstudio.ai/)：开启本地 Server（默认 `1234` 端口）
-  - [Ollama](https://ollama.com/)：本地服务（默认 `11434` 端口）
-
+- OpenCode 本地服务（本整理包 UI 仅支持/显示 OpenCode；运行插件时需保持 OpenCode 正常运行）
+- 说明：源码里仍有 LM Studio/Ollama 探测相关代码，但本整理包界面不再单独展示/选择 LM Studio、Ollama 端口
 ## 目录结构
 
 ```text
@@ -73,9 +88,18 @@ AICAD/
 ├─ README.md
 ├─ LICENSE
 ├─ .gitignore
-├─ AICAD_start.lsp            # 可选启动脚本（需修改 base 路径）
+├─ AICAD_start.lsp            # 可选：自启动脚本（需修改 base 路径）
+├─ docs/                      # README 截图
+│  ├─ jiemian.png
+│  ├─ jiemianxz.png
+│  ├─ huntu.png
+│  ├─ shicejieguo.png
+│  └─ shicejieguo2.png
+├─ dll/                       # 本包附带的 DLL（非本次重新编译）
+│  ├─ net48/DaiMaAICAD.dll    # AutoCAD 2022–2024
+│  └─ net8/DaiMaAICAD.dll     # AutoCAD 2025–2026
 └─ plugin/
-   ├─ AICAD.cs                # 主源码
+   ├─ AICAD.cs                # 主源码（本版）
    ├─ AICAD.net48.csproj      # AutoCAD 2022–2024 (net48)
    └─ AICAD.net8.csproj       # AutoCAD 2025–2026 (net8-windows)
 ```
@@ -109,7 +133,7 @@ dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\
 - `build/net48/DaiMaAICAD.dll`（AutoCAD 2022–2024，net48）
 - `build/net8/DaiMaAICAD.dll`（AutoCAD 2025–2026，net8-windows）
 
-> 说明：AutoCAD 托管程序集（`AcCoreMgd/AcDbMgd/AcMgd`）来自本机 AutoCAD 安装目录，不包含在仓库中。输出路径已在 `.csproj` 中配置为 `build/net48` 与 `build/net8`。
+> 说明：AutoCAD 托管程序集（`AcCoreMgd/AcDbMgd/AcMgd`）来自测试机器 AutoCAD 安装目录，不包含在仓库中。输出路径已在 `.csproj` 中配置为 `build/net48` 与 `build/net8`。
 
 ## 安装与加载
 
@@ -130,7 +154,7 @@ dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\
 
 ## 使用说明
 
-1. 启动并确认你要使用的后端可用（OpenCode / LM Studio / Ollama）。
+1. 启动并确认 OpenCode 可用（本整理包 UI 仅使用 OpenCode）。
 2. 在 CAD 中执行 `AICAD` 打开 AICAD 面板。
 3. 在面板中选择后端/模型。
 4. 在 CAD 命令行按下方格式输入自然语言需求。
@@ -183,11 +207,9 @@ AICAD> : 画一个直径300mm的圆
 
 ### 2. 模型连接失败
 
-- 若使用 OpenCode：确认 OpenCode 已启动并可正常连接。
-- 若使用 LM Studio：确认 Server 已启动（默认 `127.0.0.1:1234`）。
-- 若使用 Ollama：确认服务已启动（默认 `127.0.0.1:11434`）。
-- 确认本地模型已加载/可用。
-
+- 本整理包界面仅使用 OpenCode：确认 OpenCode 已启动并可正常连接（插件运行时需保持 OpenCode 正常运行）。
+- 在 OpenCode 中确认会话/模型可用（本包源码中 OpenCode 模式模型列表按名称含 `free` 过滤）。
+- 若你自行改用源码中的 LM Studio/Ollama 兼容逻辑：需自行确认对应本地服务与端口（源码里有 `1234/11434` 探测痕迹），但这不是本整理包 UI 的默认使用方式。
 ### 3. 代码块未执行或执行报错
 
 - 先让模型输出更明确的 `cad` / `lisp` 代码块。
@@ -226,218 +248,71 @@ AICAD> : 画一个直径300mm的圆
 
 ---
 
-# AICAD (English)
+# AICAD (English, this package)
 
-AICAD — an AI assistant panel inside AutoCAD.
+AICAD is an AutoCAD .NET plugin (DLL) that brings AI-assisted drawing/command help into CAD.
 
-AICAD is an AutoCAD in-process AI assistant plugin (DLL) for chat and drawing/command assistance inside CAD.  
-It provides a panel UI and a command-line entry. It can connect to OpenCode, LM Studio, or Ollama (OpenAI-compatible APIs), use available free/local models, and automatically execute `cad` / `lisp` code blocks from model replies in the current drawing.
+For this package: the UI/workflow is OpenCode-only (backend dropdown exposes only OpenCode; the UI note asks users to keep OpenCode running). The source still contains LM Studio/Ollama probing/compatibility code traces, but this package UI does not expose them. `cad` / `lisp` code blocks from model replies can be executed in the current drawing.
 
-> **Disclaimer / Scope**: This plugin is currently intended for simple, assistive scenarios only. It is not suitable for complex drafting or complex engineering workflows; those scenarios have not been fully tested. You may try it at your own discretion, but always verify in a test drawing first and evaluate the results and risks yourself.
+> Scope: currently for simple scenarios. Not tested for complex drawings/workflows.
+> Safety: model-generated CAD/LISP code is executed. Use on test drawings and back up important files first.
 
-> **Safety Notice**: This plugin executes CAD/LISP code generated from model output. Use it in test drawings first, keep backups, and do not run unreviewed commands on important drawings.
+### Features
 
-## Features
+- In-AutoCAD panel (`AICAD`)
+- Backend: OpenCode only in UI (LM Studio/Ollama ports are not shown as selectable in this package UI; source still has related probe code traces)
+- Auto-execute code blocks:
+  - ```cad```: run AutoCAD commands line by line
+  - ```lisp```: execute AutoLISP expressions
 
-- In-AutoCAD panel interaction (`AICAD`)
-- Multiple backend connections:
-  - OpenCode
-  - LM Studio: `http://127.0.0.1:1234` (OpenAI-compatible `/v1/models`, `/v1/chat/completions`)
-  - Ollama: `http://127.0.0.1:11434` (OpenAI-compatible API, fallback)
-- Auto-executes code blocks from model replies:
-  - ```cad```: executes AutoCAD commands line by line
-  - ```lisp```: executes AutoLISP expressions
-- Drawing/document related commands (e.g. `AICADDOCS`)
-
-## Commands
+### Commands
 
 | Command | Description |
 |---|---|
-| `AICAD` | Open the AICAD panel |
-| `AICADCLOSE` | Close the AICAD panel |
-| `AICADDOCS` | Drawing/document related features (implementation-dependent) |
-| `AI` | Command-line transparent entry (type prompt in command line) |
-| `AICADREG` | License/registration dialog (when license checks are enabled) |
+| `AICAD` | Open panel |
+| `AICADCLOSE` | Close panel |
+| `AICADDOCS` | Drawing/document helper |
+| `AI` | Command-line prompt entry |
 
-## Supported Versions
+### Supported Versions
 
-- Supported: **AutoCAD 2022 – AutoCAD 2026 (early releases)**
-- **AutoCAD 2026 later releases: not tested**
-
-Build targets in this repository:
+- Supported: **AutoCAD 2022 - AutoCAD 2026 (early builds)**
+- **AutoCAD 2026 late builds: not verified**
 
 | AutoCAD Version | Target | Project |
 |---|---|---|
-| AutoCAD 2022 – 2024 | .NET Framework 4.8 (`net48`) | `plugin/AICAD.net48.csproj` |
-| AutoCAD 2025 – 2026 (early releases) | .NET 8 (`net8.0-windows`) | `plugin/AICAD.net8.csproj` |
+| AutoCAD 2022 - 2024 | .NET Framework 4.8 (`net48`) | `plugin/AICAD.net48.csproj` |
+| AutoCAD 2025 - 2026 (early) | .NET 8 (`net8.0-windows`) | `plugin/AICAD.net8.csproj` |
 
-> Note: The `.csproj` files default `AcadDir` to AutoCAD 2024 / 2026 install paths. For other versions in the same framework family, update `AcadDir` (or pass `-p:AcadDir="..."`) before building.
-
-## Requirements
-
-- Windows
-- Matching AutoCAD version
-- Backend/model service (choose one as needed)
-  - OpenCode
-  - [LM Studio](https://lmstudio.ai/): start local Server (default port `1234`)
-  - [Ollama](https://ollama.com/): local service (default port `11434`)
-
-## Project Structure
-
-```text
-AICAD/
-├─ README.md
-├─ LICENSE
-├─ .gitignore
-├─ AICAD_start.lsp            # optional startup script (edit base path)
-└─ plugin/
-   ├─ AICAD.cs                # main source
-   ├─ AICAD.net48.csproj      # AutoCAD 2022–2024 (net48)
-   └─ AICAD.net8.csproj       # AutoCAD 2025–2026 (net8-windows)
-```
-
-## Build
-
-### Option 1: Visual Studio
-
-1. Open the corresponding `.csproj` in Visual Studio.
-2. Check `AcadDir` (or AutoCAD assembly references) matches your local install path (e.g. `AcCoreMgd` / `AcDbMgd` / `AcMgd`).
-3. Build with `Release` configuration.
-
-### Option 2: dotnet CLI (requires matching SDK/references)
-
-Run in `plugin`:
+### Build
 
 ```bash
+cd plugin
 dotnet build AICAD.net48.csproj -c Release
 dotnet build AICAD.net8.csproj -c Release
 ```
 
-If AutoCAD is installed elsewhere, pass `AcadDir`:
+Outputs:
+- `plugin/build/net48/DaiMaAICAD.dll`
+- `plugin/build/net8/DaiMaAICAD.dll`
 
-```bash
-dotnet build AICAD.net48.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\AutoCAD 2024"
-dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\AutoCAD 2026"
-```
+### Install / Load
 
-Default outputs:
+1. Start AutoCAD
+2. Run `NETLOAD`
+3. Select the DLL for your AutoCAD version
+4. Run `AICAD`
 
-- `build/net48/DaiMaAICAD.dll` (AutoCAD 2022–2024, net48)
-- `build/net8/DaiMaAICAD.dll` (AutoCAD 2025–2026, net8-windows)
+Optional LSP autoload: edit `AICAD_start.lsp` (`base` path), load with `APPLOAD`, then run `AICADUI`.
 
-> Note: AutoCAD managed assemblies (`AcCoreMgd/AcDbMgd/AcMgd`) come from your local AutoCAD installation and are not included in this repository.
+### Before Use
 
-## Install / Load
+1. Start and confirm OpenCode is available (this package UI uses OpenCode only).
+2. Prepare an available model/session in OpenCode.
+3. Recommended: verify in a blank/test drawing first.
 
-### Manual
+### Troubleshooting
 
-1. Start AutoCAD.
-2. Run `NETLOAD`.
-3. Select the DLL for your AutoCAD version.
-4. Run `AICAD`.
-
-### Startup script (optional)
-
-`AICAD_start.lsp` is included:
-
-1. Open `AICAD_start.lsp` and set `base` to your AICAD project directory (end with `\\`).
-2. `APPLOAD` it in AutoCAD.
-3. Run `AICADUI` (it loads the matching DLL and opens AICAD).
-
-## Usage
-
-1. Start and confirm your backend is available (OpenCode / LM Studio / Ollama).
-2. Run `AICAD` in AutoCAD.
-3. Select backend/model in the panel.
-4. Type natural-language requests in the AutoCAD command line (format below).
-5. If the model returns `cad` / `lisp` code blocks, the plugin will try to execute them.
-6. Run `AICADCLOSE` to close the panel.
-
-### Command-line chat
-
-All commands and natural-language input happen in the AutoCAD command line:
-
-1. Type `ai` + space
-2. When `AICAD> :` appears, type your request
-
-Example:
-
-```text
-Command: ai
-AICAD> : draw a circle with diameter 300mm
-```
-
-### Panel notes
-
-- The panel shows conversation and execution results.
-- You can switch backend/model in the panel.
-- The session dropdown can switch/restore conversations. For long sessions, create a new conversation to avoid context pollution (old/irrelevant/error messages degrading model behavior).
-- Natural-language input is entered in the CAD command line.
-- When executable code blocks are returned, the plugin attempts to execute them and reports results in the command line/panel.
-
-### Quick check
-
-- Open `AICAD` in a blank test drawing first.
-- Try a simple command to confirm backend connection and code-block execution.
-- Only then use it on real drawings.
-
-### Tested example
-
-Only simple drawings have been tested so far (e.g. circles, rectangles/squares).
-
-```text
-Command: ai
-AICAD> : draw a circle with diameter 300mm
-```
-
-## Troubleshooting
-
-### 1. Commands unavailable after `NETLOAD`
-
-- Make sure you loaded the correct DLL (2022–2024: net48, 2025–2026: net8).
-- Check AutoCAD trust path/security prompts.
-
-### 2. Model connection failed
-
-- OpenCode: make sure it is running and reachable.
-- LM Studio: make sure Server is running (default `127.0.0.1:1234`).
-- Ollama: make sure service is running (default `127.0.0.1:11434`).
-- Confirm the local model is loaded.
-
-### 3. Code block not executed / execution error
-
-- Ask the model to output clearer `cad` / `lisp` code blocks.
-- Reproduce in a blank drawing and verify parameters for your AutoCAD environment.
-
-## Development
-
-- Main logic: `plugin/AICAD.cs`.
-- After changes, verify in a test drawing: panel open, model connection, code execution, error handling.
-- Do not commit `bin/obj/build/install` artifacts.
-
-## License
-
-This repository is source-available under a **custom license** (see `LICENSE`).
-
-- Allowed: personal learning, research, testing, and evaluation; non-commercial use and modification; non-commercial redistribution of unmodified copies with copyright and license notices preserved.
-- Restrictions: **Commercial use requires prior written authorization/licensing from the author** (including paid products/services, SaaS/hosting, commercial delivery, internal production use in a business, etc.). No sublicensing/resale/rent/lending without written permission. Do not remove copyright or license notices.
-- Trademark: The "AICAD" name/logo/branding are not licensed. Forks/derivatives must use a different name and branding.
-
-## Commercial Licensing
-
-Commercial use requires prior written authorization from the author.
-
-- Contact: https://github.com/AIJIA1990/AICAD/issues
-
-## Authorization Notice
-
-- This repository is published in `free` mode by default (no license restriction enabled).
-- **Do not distribute a real authorization `Secret` with the plugin.** The current implementation uses symmetric (HMAC) registration-code verification. If you ship the secret in `license_config.json`, anyone can generate valid codes.
-- For real protection, use **asymmetric signing**: keep the private key local for signing only; ship only the public key for verification.
-- Real `license.json` / `license_config.json` are ignored by `.gitignore`.
-
-## Disclaimer
-
-This software is provided "as is", without warranties of any kind. It executes LLM-generated CAD/LISP code and may modify or damage drawings. Test in blank drawings first and keep backups. The author is not liable for data loss or business damage.
-
-Copyright (C) 2026 AIJIA
+- **`NETLOAD` fails**: make sure DLL version matches your AutoCAD version (2022-2024 net48, 2025-2026 net8).
+- **Model connection fails**: ensure OpenCode is running and reachable. In this package source, OpenCode model list is filtered to names containing `free`.
+- **Code did not execute**: make sure model reply contains valid ```cad``` / ```lisp``` code blocks.
