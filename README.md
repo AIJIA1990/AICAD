@@ -35,7 +35,7 @@ AICAD 通过本机运行的 OpenCode 服务，把自然语言需求交给 AI 模
 
 > 说明：源码中的 `AICADDEV` / `AICADDEV2` / `AICADDEV3` 及对应的 `CLOSE` 命令仅在定义 `DEV` / `DEV2` / `DEV3` 编译符号时生成；正式构建（net48 / net8）只包含上表 4 个命令。
 >
-> 另外，插件会监听 AutoCAD 的未识别命令事件：当输入以 `ai` 开头、后面紧跟分隔符或中文字符（如 `ai画一个直径300mm的圆`）时，会直接作为自然语言需求提交并打开面板。
+> 另外，插件会监听 AutoCAD 的未识别命令事件：当输入以 `ai` 开头、后面紧跟分隔符或中文字符（如 `ai画一个直径300mm的圆`，已实测可正常接收并绘制）时，会直接作为自然语言需求提交并打开面板。
 
 ## 支持版本
 
@@ -163,19 +163,19 @@ dotnet build AICAD.net8.csproj -c Release -p:AcadDir="C:\Program Files\Autodesk\
 
 1. 启动 OpenCode，并在 OpenCode 中准备好要使用的会话与模型（本地或云端模型均可）。
 2. 在 AutoCAD 中打开图纸，执行 `AICAD`（或等待加载后自动显示）打开面板；面板会自动连接 OpenCode。
-3. 在 CAD 命令行输入 `ai` 并回车，在 `AICAD> ` 提示符下输入自然语言需求并回车；也可直接输入 `ai画一个直径300mm的圆` 这类以 `ai` 开头接中文的内容。
+3. 在 CAD 命令行输入 `ai` 并回车，在 `AICAD> ` 提示符下输入自然语言需求并回车；也可直接输入 `ai画一个直径300mm的圆` 这类以 `ai` 开头并紧跟中文的内容（已实测可用）。
 4. 插件把需求连同 CAD 上下文提交到当前图纸绑定的 OpenCode 会话，等待模型回复（最长约 180 秒，文本稳定后返回）。
 5. 若回复中包含 `cad` / `lisp` / `autocad` 代码块，插件会先自检，再自动发送到当前图纸执行，并把结果以 `[CAD执行结果]` 追加在回复后。
 6. 在面板中查看聊天记录、我的提问和回复代码；需要切换会话时使用顶部会话下拉框，或点击“新会话”。
 
-示例：
+示例（已实测可用）：
 
 ```text
 命令: ai
 AICAD> 画一个直径300mm的圆
 ```
 
-> 需求示例可自行替换为其他简单绘图指令。建议先在空白测试图纸中验证，再用于正式图纸。
+> 以上示例已实测可用；替换为其他需求时，建议先在空白测试图纸中验证后再用于正式图纸。
 
 ### 面板说明
 
@@ -304,7 +304,7 @@ AICAD sends natural-language requests to a local OpenCode service. Code blocks (
 
 > `AICADDEV` / `AICADDEV2` / `AICADDEV3` and their `CLOSE` commands in the source are only generated when the `DEV` / `DEV2` / `DEV3` compilation symbols are defined. Release builds (net48 / net8) only contain the four commands above.
 >
-> The plugin also listens to AutoCAD's unknown-command event: input that starts with `ai` followed by a separator or a Chinese character (for example `ai画一个直径300mm的圆`) is submitted directly as a natural-language request and opens the panel.
+> The plugin also listens to AutoCAD's unknown-command event: input that starts with `ai` followed by a separator or a Chinese character (for example `ai画一个直径300mm的圆`, tested and working) is submitted directly as a natural-language request and opens the panel.
 
 ## Supported Versions
 
@@ -432,19 +432,19 @@ That is, relative to the repository root, outputs go to `build/net48/DaiMaAICAD.
 
 1. Start OpenCode and prepare the conversation and model you want to use (local or cloud models both work).
 2. Open a drawing in AutoCAD and run `AICAD` (or wait for the panel to appear automatically after loading) to open the panel; it connects to OpenCode automatically.
-3. On the CAD command line, type `ai` and press Enter, then enter your request at the `AICAD> ` prompt and press Enter. You can also type input such as `ai画一个直径300mm的圆` that starts with `ai` followed by Chinese text.
+3. On the CAD command line, type `ai` and press Enter, then enter your request at the `AICAD> ` prompt and press Enter. You can also type input that starts with `ai` immediately followed by Chinese text, such as `ai画一个直径300mm的圆` (tested and working).
 4. The plugin sends the request, together with CAD context, to the OpenCode conversation bound to the current drawing and waits for the model reply (up to about 180 seconds, until the text stabilizes).
 5. If the reply contains `cad` / `lisp` / `autocad` code blocks, the plugin runs a self-check and automatically sends them to the current drawing for execution, appending the result to the reply under `[CAD执行结果]`.
 6. Use the panel to review the chat history, your question, and the reply code. Use the session dropdown at the top to switch conversations, or click "新会话" (New Session) to create one.
 
-Example:
+Example (tested and working):
 
 ```text
 Command: ai
 AICAD> 画一个直径300mm的圆
 ```
 
-> Replace the example request with other simple drawing instructions as needed. Verify on a blank test drawing before using it on production drawings.
+> The example above has been tested and works end-to-end through OpenCode. For other requests, verify on a blank test drawing before using them on production drawings.
 
 ### Panel Overview
 
